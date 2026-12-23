@@ -93,7 +93,16 @@ bash build.sh build/preview --sparkle-preview
 bash scripts/test.sh build/preview
 ```
 
-The preview uses an ad hoc signature with a Debug library validation exception. Do not use this exception for a production build. The app verifies both the signed feed and the ZIP using the embedded public key. The preview mirrors the semantic version into both bundle version fields. Automatic checks are opt-in under Settings → Software Update. For each release, add a `## MAJOR.MINOR.PATCH` section with plain `- ` bullet points to both changelogs. Run `bash scripts/package-preview.sh` to embed that version’s English and Chinese notes in the signed feed. Publish the DMG, ZIP and SHA256.txt first, then verify the public download before updating appcast.xml. Local forks should use their own app identifier, signing key and feed before distribution.
+The preview uses an ad hoc signature with a Debug library validation exception. Do not use this exception for a production build. The app verifies both the signed feed and the ZIP using the embedded public key. The preview mirrors the semantic version into both bundle version fields. Automatic checks are opt-in under Settings → Software Update. Local forks should use their own app identifier, signing key and feed before distribution.
+
+### Localized release notes
+
+For each release, add a `## MAJOR.MINOR.PATCH` section with plain `- ` bullets to both changelogs. Run `bash scripts/package-preview.sh` to sign the update ZIP and generate three signed feeds for the same download.
+
+- `appcast.en.xml` and `appcast.zh.xml` each include one language. MicPulsar resolves the current app language on each new check, including scheduled checks.
+- `appcast.xml` keeps the original URL for older clients. Separate descriptions tagged with `xml:lang` let Sparkle choose by macOS language preferences. Older versions cannot pass their internal language setting to Sparkle.
+
+Publish the DMG, ZIP and SHA256.txt first. Verify the public download, then copy **all three signed XML files** from the release output to the repository root and publish them in one commit. Test the English and Chinese choices on a Mac set to the opposite language.
 
 ## Local packaging
 

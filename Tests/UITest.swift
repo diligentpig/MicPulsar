@@ -29,6 +29,23 @@ import UserNotifications
     testWakeRefresh()
     let m=Monitor()
     m.previewOnly=true
+#if SPARKLE_PREVIEW
+    precondition(Updates.shared.responds(to:NSSelectorFromString("feedURLStringForUpdater:")))
+    let feed = URL(string:"https://example.org/main/appcast.xml")!
+    func checkFeed(_ language: Language, _ system: [String], _ expected: String) {
+        m.preferred = system
+        m.language = language
+        let actual = Updates.notesFeed(feed, labels:m.l)
+        precondition(actual.absoluteString == "https://example.org/main/appcast.\(expected).xml")
+    }
+    checkFeed(.chinese, ["en-US"], "zh")
+    checkFeed(.english, ["zh-Hans"], "en")
+    checkFeed(.system, ["zh-Hant", "en-US"], "zh")
+    checkFeed(.system, ["en-US", "zh-Hans"], "en")
+    checkFeed(.system, ["de-DE"], "en")
+    m.preferred = Locale.preferredLanguages
+    print("PASS: update notes use the app language, including system and fallback")
+#endif
     let host=NSHostingController(rootView:Panel(m:m))
     host.sizingOptions=[.preferredContentSize,.intrinsicContentSize]
     var count=0, menuCount=0

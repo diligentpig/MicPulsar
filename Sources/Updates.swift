@@ -41,6 +41,20 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate, @preconcurr
     @Published var phase: UpdatePhase = .idle
     private var install: (() -> Void)?
 
+    // Sparkle's xml:lang selection does not see MicPulsar's in-app override.
+    // Resolve the language for each check, including scheduled checks.
+    static func notesFeed(_ base: URL, labels: Labels) -> URL {
+        base.deletingLastPathComponent().appendingPathComponent(
+            labels("appcast.zh.xml", "appcast.en.xml"))
+    }
+
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        guard let monitor = (NSApp.delegate as? Delegate)?.m,
+              let raw = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
+              let base = URL(string: raw), base.lastPathComponent == "appcast.xml" else { return nil }
+        return Self.notesFeed(base, labels: monitor.l).absoluteString
+    }
+
     func start() {
         controller.startUpdater()
         let updater = controller.updater
