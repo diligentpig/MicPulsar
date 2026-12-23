@@ -15,4 +15,4 @@ Preview with a local signature. Not notarized by Apple. Requires a Mac with Appl
 
 The preview relaxes library validation for Sparkle testing. If macOS blocks launch, verify the source and checksum and review [Apple’s security guidance](https://support.apple.com/102445). Respect any restrictions on your Mac.
 
-In the Sparkle preview, open Settings → General → Software Update. In 1.3.3, open Settings → Software Update. In 1.3.1 and 1.3.2, use Settings → About MicPulsar. Automatic checks default to on in the redesigned preview. Downloads are opt-in. Choose Install and Relaunch or let the update install when you quit.
+In 1.4.0, open Settings → General → Software Update. In 1.3.3, open Settings → Software Update. In 1.3.1 and 1.3.2, use Settings → About MicPulsar. Automatic checks default to on on a fresh install of 1.4.0. Downloads are opt-in. Choose Install and Relaunch or let the update install when you quit.
