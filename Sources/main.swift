@@ -1,0 +1,134 @@
+import SwiftUI
+import UserNotifications
+
+struct MenuContent:View {
+    let m:Monitor
+    let resize:(CGFloat)->Void
+    var body:some View {
+        Panel(m:m).fixedSize()
+            .onGeometryChange(for:CGFloat.self){$0.size.height} action: {resize($0)}
+    }
+}
+
+@MainActor
+final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotificationCenterDelegate {
+    let m=Monitor()
+    var item:NSStatusItem!
+    var pop:MenuPanel!
+    var host:NSHostingController<MenuContent>!
+    var reveal=false
+    private var expanded=false
+    private(set) var buttonReady=false
+    func configureItem() {
+        item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+        host=NSHostingController(rootView:MenuContent(m:m){ [weak self] height in
+            // Apply the height from this SwiftUI layout pass. AppKit's fitting
+            // size can still describe the previous page during navigation.
+            DispatchQueue.main.async {self?.pop?.resizeContent(height:height)}
+        })
+        host.sizingOptions = []
+        pop=MenuPanel(body:host.view)
+        pop.delegate=self
+        m.update={ [weak self] in self?.draw() }
+        // On macOS 27 even the first read of .button can re-enter AppKit
+        // layout as it creates the per-display status item snapshots. There
+        // is no public completion callback. Defer only that first access.
+        if #available(macOS 27.0, *) {
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.25) { [weak self] in
+                self?.connectButton()
+            }
+        } else {
+            connectButton()
+        }
+    }
+    private func connectButton(){
+        guard let button=item.button else{return}
+        button.target=self
+        button.action=#selector(toggle)
+        button.imagePosition = .imageOnly
+        button.sendAction(on:.leftMouseDown)
+        buttonReady=true
+        draw()
+        if reveal && !pop.isVisible {toggle(button)}
+    }
+    func applicationDidFinishLaunching(_ notification:Notification) {
+        configureItem()
+#if SPARKLE_PREVIEW
+        Updates.shared.start()
+#endif
+        UNUserNotificationCenter.current().delegate=self
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(wake),name:NSWorkspace.didWakeNotification,object:nil)
+        DistributedNotificationCenter.default().addObserver(self,selector:#selector(showAgain),name:Notification.Name("local.micbar.show"),object:nil)
+        NotificationCenter.default.addObserver(self,selector:#selector(localeChanged),name:NSLocale.currentLocaleDidChangeNotification,object:nil)
+        m.start()
+    }
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool { showAgain();return true }
+    @objc func showAgain(){
+        reveal=true
+        guard buttonReady else{return}
+        draw()
+        if !pop.isVisible,let button=item.button {toggle(button)}
+    }
+    @objc func localeChanged(){m.syncLocale()}
+    @objc func wake(){m.syncLocale();m.syncPermission();m.refresh(afterWake:true)}
+    func applicationDidBecomeActive(_ notification:Notification) { m.syncPermission() }
+    func draw(){
+        guard buttonReady else{return}
+        if pop.isVisible && (m.screen == .settings || m.screen == .icons) {expanded=true}
+        let t=m.focus
+        let renderer=ImageRenderer(content:StatusArt(style:m.style,tx:t,mark:m.mark,expanded:expanded))
+        renderer.scale=3
+        let image=renderer.nsImage
+        image?.isTemplate = t?.low != true
+        if let image, image.size.height > 22 {
+            image.size=NSSize(width:22*image.size.width/image.size.height,height:22)
+        }
+        let tip=m.units.isEmpty ? m.message:m.units.map(m.l.tip).joined(separator:"\n")
+        item.button?.image=image
+        item.button?.toolTip=tip
+        item.button?.setAccessibilityLabel(m.l.product+" · "+tip)
+        item.isVisible = reveal || expanded || pop.isVisible || !m.hide || m.state != "absent"
+    }
+    @objc func toggle(_ button:NSButton){
+        if pop.isVisible {pop.close();return}
+        m.syncLocale()
+        m.syncPermission()
+        m.screen = .home
+        let home=host.sizeThatFits(in:NSSize(width:Panel.width,height:CGFloat.greatestFiniteMagnitude))
+        pop.show(on:button,height:home.height)
+    }
+    func windowWillClose(_ notification:Notification){
+        expanded=false;reveal=false;m.screen = .home
+        DispatchQueue.main.async {self.draw()}
+    }
+    nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler completionHandler:@escaping (UNNotificationPresentationOptions)->Void){
+        completionHandler([.banner,.list])
+    }
+}
+@MainActor func png<V:View>(_ view:V,_ path:String,_ scale:CGFloat=2){
+    let render=ImageRenderer(content:view)
+    render.scale=scale
+    guard let cg=render.cgImage,let data=NSBitmapImageRep(cgImage:cg).representation(using:.png,properties:[:]) else{fatalError("render")}
+    try! data.write(to:URL(fileURLWithPath:path))
+}
+@main struct MicPulsarMain { @MainActor static func main() {
+let args=CommandLine.arguments
+if args.contains("--read"){
+    let data=MBRead()
+    print(String(decoding:try! JSONSerialization.data(withJSONObject:data,options:[.prettyPrinted,.sortedKeys]),as:UTF8.self))
+    exit(data["state"] as? String == "ok" ? 0:1)
+}
+let app=NSApplication.shared
+if args.contains("--test-ui") {testUI();exit(0)}
+if args.contains("--test-anchor") {testAnchor();exit(0)}
+if args.count==3 && args[1]=="--icon" {png(AppArt(),args[2],4);exit(0)}
+if args.count==3 && args[1]=="--preview" {preview(args[2]);exit(0)}
+if let id=Bundle.main.bundleIdentifier,NSRunningApplication.runningApplications(withBundleIdentifier:id).contains(where:{$0.processIdentifier != ProcessInfo.processInfo.processIdentifier}){
+    DistributedNotificationCenter.default().postNotificationName(Notification.Name("local.micbar.show"),object:nil,userInfo:nil,deliverImmediately:true)
+    exit(0)
+}
+let delegate=Delegate()
+app.delegate=delegate
+app.setActivationPolicy(.accessory)
+withExtendedLifetime(delegate) { app.run() }
+}}

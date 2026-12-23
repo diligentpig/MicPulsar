@@ -1,0 +1,33 @@
+# Local builds and distribution
+/build/
+/release-*/
+/.build/
+DerivedData/
+*.app/
+*.dmg
+*.pkg
+*.zip
+*.dSYM/
+*.o
+*.log
+
+# macOS and Xcode
+.DS_Store
+xcuserdata/
+*.xcuserstate
+
+# Local configuration and signing material
+.env
+.env.*
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+*.keychain-db
+
+*.pem
+*.key
+*.bundle
+*.cer
+*.pfx
+*.patch

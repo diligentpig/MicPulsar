@@ -1,0 +1,73 @@
+#import "../Sources/Receiver.m"
+#include <assert.h>
+static NSMutableData *packet(int kind,int size){
+    NSMutableData *d=[NSMutableData dataWithLength:size];
+    uint8_t *p=d.mutableBytes;
+    p[0]=85;p[1]=size&255;p[2]=4|(size>>8);p[3]=crc(p,3,0x77,0x8c);
+    p[4]=0x5a;p[5]=2;p[9]=0x5b;p[10]=p[11]=3;p[14]=kind;p[12]=size-16;p[13]=(size-16)>>8;
+    return d;
+}
+static void finish(NSMutableData *d){
+    uint8_t *p=d.mutableBytes;int n=(int)d.length;
+    int c=crc(p,n-2,0x3692,0x8408);p[n-2]=c;p[n-1]=c>>8;
+}
+int main(){@autoreleasepool{
+    for(int mask=0;mask<16;mask++)for(int g=0;g<8;g++) {
+        NSMutableData *d=packet(3,54+32*__builtin_popcount(mask));
+        uint8_t *p=d.mutableBytes;p[44]=mask;int k=52;
+        for(int unit=1;unit<=8;unit*=2)if(mask&unit){
+            p[k]=2;p[k+1]=unit;p[k+5]=26;p[k+7]=0x20+4*g+(unit==2?2:0);k+=32;
+        }
+        finish(d);
+        for(int a=1;a<d.length;a++)@autoreleasepool{
+            NSMutableDictionary *models=[NSMutableDictionary dictionary];
+            NSMutableArray *out=[NSMutableArray array];
+            NSMutableData *s=[NSMutableData dataWithBytes:"xx" length:2];[s appendBytes:d.bytes length:a];
+            ingest(s,models,out);assert(!out.count);[s appendBytes:(const uint8_t*)d.bytes+a length:d.length-a];
+            ingest(s,models,out);assert(out.count==1);
+            NSArray *v=pack(out.lastObject,models)[@"tx"];assert(v.count==__builtin_popcount(mask));
+            for(NSDictionary *t in v){
+                assert([t[@"gauge"] intValue]==g);assert([t[@"charging"] boolValue]==([t[@"id"] intValue]==2));
+            }
+        }
+        p[33]^=1;
+        NSMutableArray *out=[NSMutableArray array];ingest(d,[NSMutableDictionary dictionary],out);assert(!out.count);
+    }
+    for(NSString *name in @[@"DJI Mic Mini",@"DJI Mic Mini 2",@"DJI Mic Mini 2S",@"DJI Mic 3"]){
+        int n=(int)name.length;NSMutableData *d=packet(1,16+24+6+n);
+        uint8_t *p=d.mutableBytes;p[19]=18;p[38]=6;p[39]=1;p[43]=n;memcpy(p+44,name.UTF8String,n);finish(d);
+        NSMutableDictionary *models=[NSMutableDictionary dictionary];ingest(d,models,[NSMutableArray array]);assert([models[@1] isEqual:name]);
+    }
+    assert([modelName(@"DJI MIC MINI 2s TX") isEqual:@"DJI Mic Mini 2S"]);
+    assert([modelName(@"DJI Mic Mini 1") isEqual:@"DJI Mic Mini"]);
+    assert(!modelName(@"Wireless Mic Rx"));
+    // Mixed kit, different receiver name, unrelated firmware TLVs and a short final fragment.
+    NSArray *nameList=@[@"DJI Mic Mini 2",@"DJI Mic Mini",@"DJI Mic Mini 2S",@"DJI Mic Mini 2"];
+    NSArray *ids=@[@0,@1,@2,@4];
+    int len=16;
+    for(NSString *nm in nameList)len+=24+6+(int)nm.length;
+    NSMutableData *mixed=packet(1,len);
+    uint8_t *b=mixed.mutableBytes;int k=14;
+    for(int j=0;j<4;j++){
+        b[k]=1;b[k+1]=[ids[j] intValue];b[k+5]=18;k+=24;
+        NSString *nm=nameList[j];
+        b[k]=6;b[k+1]=[ids[j] intValue];b[k+5]=nm.length;
+        memcpy(b+k+6,nm.UTF8String,nm.length);k+=6+nm.length;
+    }
+    finish(mixed);
+    NSMutableDictionary *models=[NSMutableDictionary dictionary];
+    NSMutableArray *results=[NSMutableArray array];
+    NSMutableData *stream=[NSMutableData dataWithBytes:b length:len-2];
+    ingest(stream,models,results);assert(models.count==0);
+    [stream appendBytes:b+len-2 length:2];ingest(stream,models,results);
+    assert(models.count==3 && !models[@0]);
+    NSDictionary *kit=pack(@{@1:@4,@2:@8,@4:@24},models);
+    for(int j=0;j<3;j++)assert([kit[@"tx"][j][@"model"] isEqual:nameList[j+1]]);
+    NSDictionary *missing=pack(@{@8:@24},models);
+    assert([missing[@"tx"][0][@"model"] containsString:@"未知"]);
+    NSMutableData *old=packet(0,70);uint8_t *p=old.mutableBytes;p[11]=0;
+    int start=crc(p,68,0,0x8408);
+    for(unsigned a=0;a<65536;a++){p[68]=a;p[69]=a>>8;if(crc(p+68,2,start,0x8408)==0xbb01)break;}
+    assert(ingest(old,models,results));assert(!results.count);
+    puts("PASS: 128 combinations, split frames, CRC, 3 Minis, Mic 3, mixed kit, unknown and legacy.");
+}}

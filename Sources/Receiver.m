@@ -1,0 +1,144 @@
+#import "Receiver.h"
+#import <IOKit/IOKitLib.h>
+#import <IOUSBHost/IOUSBHost.h>
+
+// MicPulsar uses only the vendor interface. No output pipes, HID reports or audio data.
+// Protocol references and assumptions are listed in docs/Development.md.
+static io_service_t findDevice(int *pid) {
+    for (NSNumber *product in @[@0x4011,@0x4015,@0x4115]) {
+        NSMutableDictionary *m=CFBridgingRelease(IOServiceMatching("IOUSBHostInterface"));
+        m[@"IOPropertyMatch"]=@{@"idVendor":@0x2ca3,@"idProduct":product,@"bInterfaceNumber":product.intValue==0x4011?@6:@4,@"bInterfaceClass":@255};
+        io_service_t s=IOServiceGetMatchingService(kIOMainPortDefault,(__bridge_retained CFDictionaryRef)m);
+        if(s){ *pid=product.intValue;return s; }
+    }
+    return 0;
+}
+uint64_t MBPresence(void) {
+    int pid=0; uint64_t value=0;
+    io_service_t s=findDevice(&pid);
+    if(s){IORegistryEntryGetRegistryEntryID(s,&value);IOObjectRelease(s);}
+    return value;
+}
+static int crc(const uint8_t *p,int n,int a,int poly){
+    for(int i=0;i<n;i++){ a^=p[i]; for(int j=0;j<8;j++) a=(a>>1)^((a&1)?poly:0); }
+    return a;
+}
+// Use transmitter identity fields only. USB product IDs can be shared across models.
+static NSString *modelName(NSString *name) {
+    if(!name.length || [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)return nil;
+    NSString *key=[[name.uppercaseString stringByReplacingOccurrencesOfString:@" " withString:@""] stringByReplacingOccurrencesOfString:@"-" withString:@""];
+    if([key hasSuffix:@"TX"])key=[key substringToIndex:key.length-2];
+    NSDictionary *minis=@{@"DJIMICMINI":@"DJI Mic Mini", @"DJIMICMINI1":@"DJI Mic Mini",
+                           @"DJIMICMINI2":@"DJI Mic Mini 2", @"DJIMICMINI2S":@"DJI Mic Mini 2S"};
+    if(minis[key])return minis[key];
+    return [name hasPrefix:@"DJI Mic"] ? name : nil;
+}
+// Old v1 reports do not contain a reliable model or battery value.
+static BOOL legacy(const uint8_t *p, int size) {
+    return (size==56||size==70||size==84) && p[4]==0x5a && p[5]==2 &&
+        !p[8] && p[9]==0x5b && p[10]==3 && !p[11] && crc(p,size,0,0x8408)==0xbb01;
+}
+// Parse validated DUML v2 frames. Unit addresses 1,2,4,8 are bit flags.
+static NSDictionary *frame(const uint8_t *p, int n, NSMutableDictionary *models) {
+    if (n<22 || p[8] || p[9]!=0x5b || p[10]!=3 || p[11]!=3 ||
+        p[12]+256*p[13]!=n-16) return nil;
+    if(p[14]==1){
+        NSMutableDictionary *found=[NSMutableDictionary dictionary];
+        for(int k=14;k<n-2;){
+            if(k+6>n-2)return nil;
+            int size=p[k+5], unit=p[k+1];
+            if(k+6+size>n-2)return nil;
+            if(p[k]==6 && unit && size>0 && size<=48){
+                NSString *name=[[NSString alloc] initWithBytes:p+k+6 length:size encoding:NSASCIIStringEncoding];
+                name=[name stringByTrimmingCharactersInSet:NSCharacterSet.controlCharacterSet];
+                name=[name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                NSString *label=modelName(name);
+                if(label && (unit==1 || unit==2 || unit==4 || unit==8))found[@(unit)]=label;
+            }
+            k+=size+6;
+        }
+        [models removeAllObjects];[models addEntriesFromDictionary:found];return nil;
+    }
+    if(p[14]!=3 || n<54 || n>182 || (n-54)%32)return nil;
+    unsigned mask=0;
+    NSMutableDictionary *cells=[NSMutableDictionary dictionary];
+    for(int k=52;k<n-2;k+=32){
+        unsigned unit=p[k+1];
+        if(p[k]!=2 || !(unit==1||unit==2||unit==4||unit==8) || (unit&mask) || p[k+5]!=26)return nil;
+        mask|=unit;
+        cells[@(unit)]=@(p[k+7]&0x1e);
+    }
+    if(mask!=(p[44]&15))return nil;
+    return cells;
+}
+static BOOL ingest(NSMutableData *stream, NSMutableDictionary *models, NSMutableArray *results){
+    BOOL old=NO;
+    const uint8_t *b=stream.bytes;int n=(int)stream.length,i=0;
+    while(i+4<=n){
+        if(b[i]!=0x55 || (b[i+2]&0xfc)!=4 || crc(b+i,3,0x77,0x8c)!=b[i+3]){i++;continue;}
+        int size=b[i+1]+256*(b[i+2]&3);
+        if(size<13){i++;continue;}
+        if(i+size>n)break;
+        if(legacy(b+i,size)){old=YES;i+=size;continue;}
+        if(crc(b+i,size,0x3692,0x8408)){i++;continue;}
+        NSDictionary *cells=frame(b+i,size,models);
+        if(cells)[results addObject:cells];
+        i+=size;
+    }
+    if(i)[stream replaceBytesInRange:NSMakeRange(0,i) withBytes:NULL length:0];
+    return old;
+}
+static NSDictionary *pack(NSDictionary *cells,NSDictionary *models) {
+    NSMutableArray *tx=[NSMutableArray array];
+    for(int j=0;j<4;j++){
+        NSNumber *unit=@(1<<j);
+        if(!cells[unit])continue;
+        int flags=[cells[unit] intValue];
+        [tx addObject:@{@"id":@(j+1),@"model":models[unit]?:@"DJI Mic（型号未知）",@"gauge":@((flags>>2)&7),@"charging":@((flags&2)!=0)}];
+    }
+    return @{@"state":tx.count?@"ok":@"unlinked",@"tx":tx};
+}
+static NSDictionary *samplePipe(IOUSBHostPipe *pipe){
+    NSMutableData *data=[NSMutableData dataWithLength:1024], *stream=[NSMutableData data];
+    NSMutableDictionary *models=[NSMutableDictionary dictionary];
+    NSMutableArray *results=[NSMutableArray array];
+    BOOL sawLegacy=NO;
+    int total=0;NSError *error=nil;
+    NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
+    while(NSProcessInfo.processInfo.systemUptime-start<3.6){
+        NSUInteger n=0;
+        if(![pipe sendIORequestWithData:data bytesTransferred:&n completionTimeout:0.55 error:&error]){
+            if(error.code==(int)kIOReturnTimeout)continue;
+            break;
+        }
+        if(!n)continue;
+        total++;
+        [stream appendBytes:data.bytes length:n];
+        if(ingest(stream,models,results))sawLegacy=YES;
+        if(results.count>=2 && [results.lastObject isEqual:results[results.count-2]] &&
+           [[NSSet setWithArray:models.allKeys] isEqualToSet:[NSSet setWithArray:[results.lastObject allKeys]]] && NSProcessInfo.processInfo.systemUptime-start>1.05)break;
+    }
+    if(results.count>=2 && [results.lastObject isEqual:results[results.count-2]])return pack(results.lastObject,models);
+    if(sawLegacy && !results.count)return @{@"state":@"legacy"};
+    return @{@"state":total?@"unknown":@"timeout"};
+}
+NSDictionary *MBRead(void){
+    int pid=0;io_service_t service=findDevice(&pid);
+    if(!service)return @{@"state":@"absent"};
+    NSError *err=nil;
+    IOUSBHostInterface *dev=[[IOUSBHostInterface alloc] initWithIOService:service options:0 queue:nil error:&err interestHandler:nil];
+    IOObjectRelease(service);
+    if(!dev)return @{@"state":@"busy"};
+    NSDictionary *out=@{@"state":@"unknown"};
+    // Mic 3 and Mini 2S: only select alternate 1 on vendor interface 4.
+    BOOL selected=NO;
+    if(pid!=0x4011 && dev.interfaceDescriptor && dev.interfaceDescriptor->bAlternateSetting==0){
+        selected=[dev selectAlternateSetting:1 error:&err];
+        if(!selected){[dev destroy];return out;}
+    }
+    IOUSBHostPipe *pipe=[dev copyPipeWithAddress:pid==0x4011?0x86:0x81 error:&err];
+    if(!pipe && pid!=0x4011)pipe=[dev copyPipeWithAddress:0x84 error:&err];
+    if(pipe)out=samplePipe(pipe);
+    if(selected)[dev selectAlternateSetting:0 error:NULL];
+    [dev destroy];return out;
+}
