@@ -5,22 +5,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>MicPulsar Preview</title>
     <sparkle:bundleIdentifier>local.micbar.djiusb</sparkle:bundleIdentifier>
     <item>
-      <title>MicPulsar 1.3.3</title>
-      <description><![CDATA[
-        <h3>What’s New</h3><ul><li>Check for updates and manage automatic checks and downloads in Settings → Software Update. Choose Install and Relaunch when a download is ready.</li>
-<li>A blue dot on the menu bar icon moves to the … button when you open the panel, guiding you to the update.</li>
-<li>On shorter displays, scroll through appearance settings while the update controls and Quit button stay in view.</li></ul>
-        <h3>本次更新</h3><ul><li>在「设置 → 软件更新」手动检查更新，分别管理自动检查和自动下载。下载完成后可选择「安装并重新启动」。</li>
-<li>发现更新时，菜单栏图标会显示蓝点。展开面板后，蓝点移到「…」按钮，引导你进入设置。</li>
-<li>屏幕高度不足时可以滚动查看外观设置，更新控件和退出按钮保持可见。</li></ul>
-      ]]></description>
-      <sparkle:version>1.3.3</sparkle:version>
-      <sparkle:shortVersionString>1.3.3</sparkle:shortVersionString>
+      <title>MicPulsar 1.4.0</title>
+      <description xml:lang="en"><![CDATA[<h3>What’s New</h3><ul><li>Check battery levels in a compact panel. Click the gear to open a separate window with General, Appearance and About.</li>
+<li>Preview menu bar icons and styles live, with sample readings for one or two transmitters.</li>
+<li>Find Software Update in General. Interactive downloads show a percentage when the total size is known.</li>
+<li>New installations refresh battery levels every two minutes and check for updates automatically. Automatic downloads are off by default.</li>
+<li>Starting with 1.4.0, What’s New follows the language you choose in MicPulsar. Earlier versions use the macOS language for this update.</li></ul>]]></description>
+      <description xml:lang="zh"><![CDATA[<h3>本次更新</h3><ul><li>在菜单栏面板一眼查看电量，点齿轮即可打开独立设置窗口，分为「通用」「外观」和「关于」。</li>
+<li>更换图标和样式时，菜单栏实时预览效果。还可以在「外观」中切换单麦、双麦示例。</li>
+<li>「软件更新」移至「通用」。手动下载更新时，若能获取文件大小，就会显示下载百分比。</li>
+<li>首次安装后，默认每两分钟刷新一次电量，并自动检查更新。自动下载需手动开启。</li>
+<li>从 1.4.0 起，「本次更新」跟随麦冲星的语言设置。从旧版升级时，本次说明按 macOS 语言显示。</li></ul>]]></description>
+      <sparkle:version>1.4.0</sparkle:version>
+      <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <enclosure url="https://github.com/diligentpig/MicPulsar/releases/download/v1.3.3/MicPulsar-1.3.3-arm64.zip" sparkle:edSignature="0ImpXVUH67LfKiXWN5kws5kQtkoGwWmQm0Gs1rKkdT3HdA5pza8kT5JplEJg+PPWW4KIg5fvDIc8yQP9/mnbBQ==" length="3172854" type="application/octet-stream"></enclosure>
+      <enclosure url="https://github.com/diligentpig/MicPulsar/releases/download/v1.4.0/MicPulsar-1.4.0-arm64.zip" sparkle:edSignature="q0APCBdQiiTJv+p4EzzR5vZ68t9pqf1LSl3zz+ln+6ESOYASPH0Nmfj3DFO0/11e2sxPxPba0cSCI3CkjGrfBg==" length="3218247" type="application/octet-stream"></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: vpTum0kBtIYpIuAC0mYiXMCPxpo6DjlJHLFcvlrj436Kn4WWzQZOXb0HeFhXCYzwfICuLE3CduBdfWREVabiCw==
-length: 1981
+edSignature: QWlpNskxaa80CZslddYQw37JtJY1VpMe7sfugx6JDMm3hrWNRzr5ku+3rmJTpeua85mUj0u1txYRfZlUpV3DCw==
+length: 2516
 -->

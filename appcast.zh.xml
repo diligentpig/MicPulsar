@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>MicPulsar Preview</title>
+    <sparkle:bundleIdentifier>local.micbar.djiusb</sparkle:bundleIdentifier>
+    <item>
+      <title>MicPulsar 1.4.0</title>
+      <description xml:lang="zh"><![CDATA[<h3>本次更新</h3><ul><li>在菜单栏面板一眼查看电量，点齿轮即可打开独立设置窗口，分为「通用」「外观」和「关于」。</li>
+<li>更换图标和样式时，菜单栏实时预览效果。还可以在「外观」中切换单麦、双麦示例。</li>
+<li>「软件更新」移至「通用」。手动下载更新时，若能获取文件大小，就会显示下载百分比。</li>
+<li>首次安装后，默认每两分钟刷新一次电量，并自动检查更新。自动下载需手动开启。</li>
+<li>从 1.4.0 起，「本次更新」跟随麦冲星的语言设置。从旧版升级时，本次说明按 macOS 语言显示。</li></ul>]]></description>
+      <sparkle:version>1.4.0</sparkle:version>
+      <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/diligentpig/MicPulsar/releases/download/v1.4.0/MicPulsar-1.4.0-arm64.zip" sparkle:edSignature="q0APCBdQiiTJv+p4EzzR5vZ68t9pqf1LSl3zz+ln+6ESOYASPH0Nmfj3DFO0/11e2sxPxPba0cSCI3CkjGrfBg==" length="3218247" type="application/octet-stream"></enclosure>
+    </item>
+  </channel>
+</rss><!-- sparkle-signatures:
+edSignature: rbT6adZ1DU92mJPXdmUpK4ttF6MWk2ErCHYC931TXsAuDZ+Oxa/1eupUwQfuaZ3GvEqOTSHGzMLTVEohXUlnBA==
+length: 1798
+-->
