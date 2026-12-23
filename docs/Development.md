@@ -97,6 +97,8 @@ The preview uses an ad hoc signature with a Debug library validation exception. 
 
 For a local trial before the localized feeds are published, use `MIC_PULSAR_LOCAL_TRIAL=1 bash build.sh build/trial --sparkle-preview`. Only the trial checks for the selected feed with an HTTP HEAD request and uses the original signed feed until it sees a successful response. Do not distribute trial builds.
 
+See the [isolated Sparkle lab](SparkleLab.md) to exercise replacement, relaunch and rejection of a modified ZIP with disposable test keys.
+
 ### Localized release notes
 
 For each release, add a `## MAJOR.MINOR.PATCH` section with plain `- ` bullets to both changelogs. Run `bash scripts/package-preview.sh` to sign the update ZIP and generate three signed feeds for the same download.
