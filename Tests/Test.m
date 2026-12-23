@@ -33,6 +33,29 @@ int main(){@autoreleasepool{
         p[33]^=1;
         NSMutableArray *out=[NSMutableArray array];ingest(d,[NSMutableDictionary dictionary],out);assert(!out.count);
     }
+    // The slots on a shared receiver can report different charge levels and flags.
+    for(int g=0;g<8;g++)for(int h=0;h<8;h++)for(int c=0;c<4;c++) {
+        NSMutableData *d=packet(3,54+64);
+        uint8_t *p=d.mutableBytes;p[44]=3;
+        for(int i=0;i<2;i++) {
+            int k=52+i*32;
+            p[k]=2;p[k+1]=1<<i;p[k+5]=26;
+            p[k+7]=0x20+4*(i?h:g)+((c&(1<<i))?2:0);
+        }
+        finish(d);
+        NSMutableArray *frames=[NSMutableArray array];
+        NSMutableDictionary *models=[@{@1:@"DJI Mic Mini 2", @2:@"DJI Mic Mini 2"} mutableCopy];
+        ingest(d,models,frames);
+        assert(frames.count==1);
+        NSArray *v=pack(frames.lastObject,models)[@"tx"];
+        assert(v.count==2);
+        for(int i=0;i<2;i++) {
+            assert([v[i][@"id"] intValue]==i+1);
+            assert([v[i][@"gauge"] intValue]==(i?h:g));
+            assert([v[i][@"charging"] boolValue]==!!(c&(1<<i)));
+        }
+    }
+    puts("PASS: 256 independent dual transmitter levels and charging flags");
     for(NSString *name in @[@"DJI Mic Mini",@"DJI Mic Mini 2",@"DJI Mic Mini 2S",@"DJI Mic 3"]){
         int n=(int)name.length;NSMutableData *d=packet(1,16+24+6+n);
         uint8_t *p=d.mutableBytes;p[19]=18;p[38]=6;p[39]=1;p[43]=n;memcpy(p+44,name.UTF8String,n);finish(d);

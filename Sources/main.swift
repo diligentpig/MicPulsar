@@ -18,7 +18,12 @@ final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotif
     var pop:MenuPanel!
     var host:NSHostingController<MenuContent>!
     var reveal=false
-    private var expanded=false
+    let settingsSession = SettingsSession()
+    private(set) var settingsWindow: SettingsWindow?
+    private var lastStyle: Style?
+    private var heldWidth: CGFloat = 0
+    private var shrinkTimer: Timer?
+
 #if SPARKLE_PREVIEW
     private(set) var updateDot = StatusUpdateDot(frame:.zero)
     private var updateObservation: AnyCancellable?
@@ -34,6 +39,7 @@ final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotif
         host.sizingOptions = []
         pop=MenuPanel(body:host.view)
         pop.delegate=self
+        m.showSettings = { [weak self] in self?.openSettings() }
         m.update={ [weak self] in self?.draw() }
         // On macOS 27 even the first read of .button can re-enter AppKit
         // layout as it creates the per-display status item snapshots. There
@@ -84,36 +90,82 @@ final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotif
         draw()
         if !pop.isVisible,let button=item.button {toggle(button)}
     }
+    func openSettings() {
+        pop.close()
+        m.syncLocale()
+        m.syncPermission()
+        m.syncLogin()
+        settingsSession.select(.general)
+        let window: SettingsWindow
+        if let existing = settingsWindow {
+            window = existing
+        } else {
+            window = SettingsWindow(m: m, session: settingsSession)
+            settingsWindow = window
+            window.delegate = self
+        }
+        window.title = m.l("麦冲星设置", "MicPulsar Settings")
+        NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        draw()
+    }
+
+    private func releaseWidth() {
+        shrinkTimer?.invalidate()
+        shrinkTimer = nil
+        heldWidth = 0
+    }
+
+    private func trackStyleChange() {
+        defer { lastStyle = m.style }
+        guard let lastStyle, lastStyle != m.style, settingsWindow?.isVisible == true else { return }
+        heldWidth = max(heldWidth, item.button?.image?.size.width ?? 0)
+        shrinkTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.55, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.releaseWidth()
+                self?.draw()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        shrinkTimer = timer
+    }
+
     @objc func localeChanged(){m.syncLocale()}
     @objc func wake(){m.syncLocale();m.syncPermission();m.refresh(afterWake:true)}
-    func applicationDidBecomeActive(_ notification:Notification) { m.syncPermission() }
+    func applicationDidBecomeActive(_ notification:Notification) { m.syncPermission(); m.syncLogin() }
     func draw(){
         guard buttonReady else{return}
-        if pop.isVisible && (m.screen == .settings || m.screen == .icons) {expanded=true}
+        trackStyleChange()
+        settingsWindow?.title = m.l("麦冲星设置", "MicPulsar Settings")
         let t=m.focus
-        let renderer=ImageRenderer(content:StatusArt(style:m.style,tx:t,mark:m.mark,expanded:expanded))
+        let renderer=ImageRenderer(content:StatusArt(style:m.style,tx:t,mark:m.mark,minimumWidth:heldWidth))
         renderer.scale=3
         let image=renderer.nsImage
         image?.isTemplate = t?.low != true
         if let image, image.size.height > 22 {
             image.size=NSSize(width:22*image.size.width/image.size.height,height:22)
         }
+        if shrinkTimer != nil { heldWidth = max(heldWidth, image?.size.width ?? 0) }
         var tip=m.units.isEmpty ? m.message:m.units.map(m.l.tip).joined(separator:"\n")
 #if SPARKLE_PREVIEW
         let phase=Updates.shared.phase
-        updateDot.isHidden = !phase.hasBadge || pop.isVisible
+        let inSettings = settingsWindow?.isKeyWindow == true && settingsWindow?.isMiniaturized == false
+        settingsSession.showBadge = phase.hasBadge && inSettings && !pop.isVisible
+        updateDot.isHidden = !phase.hasBadge || pop.isVisible || inSettings
         if phase.hasBadge { tip += "\n" + m.l("软件更新","Software Update") + " · " + phase.action(m.l) }
 #endif
         item.button?.image=image
         item.button?.toolTip=tip
         item.button?.setAccessibilityLabel(m.l.product+" · "+tip)
-        item.isVisible = reveal || expanded || pop.isVisible || !m.hide || m.state != "absent"
+        item.isVisible = reveal || pop.isVisible || !m.hide || m.state != "absent"
     }
     @objc func toggle(_ button:NSButton){
         if pop.isVisible {pop.close();return}
         m.syncLocale()
         m.syncPermission()
-        m.screen = .home
+        if heldWidth > 0 { releaseWidth(); draw() }
         if let window = button.window, let screen = window.screen ?? NSScreen.main {
             let visible = screen.visibleFrame
             let rect = window.convertToScreen(button.convert(button.bounds, to:nil))
@@ -123,12 +175,23 @@ final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotif
         let home=host.sizeThatFits(in:NSSize(width:Panel.width,height:CGFloat.greatestFiniteMagnitude))
         pop.show(on:button,height:home.height)
 #if SPARKLE_PREVIEW
-        if pop.isVisible { updateDot.isHidden = true }
+        if pop.isVisible { updateDot.isHidden = true; settingsSession.showBadge = false }
 #endif
     }
-    func windowWillClose(_ notification:Notification){
-        expanded=false;reveal=false;m.screen = .home
-        DispatchQueue.main.async {self.draw()}
+    func windowWillClose(_ notification: Notification) {
+        if notification.object as? NSWindow === pop {
+            reveal = false
+        } else if notification.object as? NSWindow === settingsWindow {
+            releaseWidth()
+            settingsSession.zoom = false
+        }
+        refreshWindowState()
+    }
+    func windowDidBecomeKey(_ notification: Notification) { refreshWindowState() }
+    func windowDidResignKey(_ notification: Notification) { refreshWindowState() }
+    func windowDidMiniaturize(_ notification: Notification) { refreshWindowState() }
+    private func refreshWindowState() {
+        DispatchQueue.main.async { [weak self] in self?.draw() }
     }
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler completionHandler:@escaping (UNNotificationPresentationOptions)->Void){
         completionHandler([.banner,.list])

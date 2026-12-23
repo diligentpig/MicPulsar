@@ -28,7 +28,11 @@ if [[ "${2:-}" == "--sparkle-preview" ]]; then
     plutil -replace CFBundleVersion -string "$version" "$plist"
     plutil -insert SUFeedURL -string https://raw.githubusercontent.com/diligentpig/MicPulsar/main/appcast.xml "$plist"
     plutil -insert SUPublicEDKey -string 'VforXh5K57w+sbKB5/tAqxEmEEPnFy9W+oJfLQy0mgo=' "$plist"
-    plutil -insert SUEnableAutomaticChecks -bool NO "$plist"
+    plutil -insert SUEnableAutomaticChecks -bool YES "$plist"
+    plutil -insert SUAutomaticallyUpdate -bool NO "$plist"
+    if [[ "${MIC_PULSAR_LOCAL_TRIAL:-0}" == 1 ]]; then
+        plutil -insert MPLocalTrial -bool YES "$plist"
+    fi
     for key in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SURequireFeedBundleIdentifier; do
         plutil -insert "$key" -bool YES "$plist"
     done
@@ -39,7 +43,7 @@ fi
 clang -arch arm64 -mmacosx-version-min=14.0 -Wall -O2 -fobjc-arc -c Sources/Receiver.m -o "$out/Receiver.o"
 swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx14.0 -module-cache-path "$out/modules" -O -import-objc-header Sources/Receiver.h \
     Sources/Notifications.swift Sources/Language.swift Sources/Icon.swift Sources/Art.swift \
-    Sources/Panel.swift Sources/MenuPanel.swift Sources/Model.swift Tests/UITest.swift Sources/main.swift \
+    Sources/Panel.swift Sources/Settings.swift Sources/Appearance.swift Sources/MenuPanel.swift Sources/Model.swift Tests/UITest.swift Sources/main.swift \
     ${flags[@]+"${flags[@]}"} "$out/Receiver.o" -framework IOKit -framework IOUSBHost -o "$app/Contents/MacOS/MicPulsar"
 swift -module-cache-path "$out/modules" scripts/RenderIcon.swift assets/icons/MicPulsar-Color.png "$out/full.png"
 for s in 16 32 128 256 512; do

@@ -3,7 +3,6 @@ import ServiceManagement
 import UserNotifications
 import OSLog
 
-enum Screen { case home, settings, icons, about, artwork }
 final class Monitor: ObservableObject {
     private let prefs = UserDefaults.standard
     var previewOnly=false
@@ -25,8 +24,11 @@ final class Monitor: ObservableObject {
     @Published var style = Style.restored(UserDefaults.standard.object(forKey:"style") as? Int) {
         didSet { if !previewOnly {prefs.set(style.rawValue,forKey:"style");update()} }
     }
-    @Published var interval = [30,60,120,300].contains(UserDefaults.standard.integer(forKey:"seconds")) ? UserDefaults.standard.integer(forKey:"seconds"):60 {
-        didSet { prefs.set(interval,forKey:"seconds");schedule() }
+    static func refreshInterval(_ stored: Int) -> Int {
+        [30, 60, 120, 300].contains(stored) ? stored : 120
+    }
+    @Published var interval = Monitor.refreshInterval(UserDefaults.standard.integer(forKey:"seconds")) {
+        didSet { if !previewOnly { prefs.set(interval,forKey:"seconds"); schedule() } }
     }
     @Published var alerts = false
     @Published private(set) var needsSettings = false
@@ -35,21 +37,16 @@ final class Monitor: ObservableObject {
     private var linkedEpoch:Int?
     private var watchUntil = Date.distantPast
     @Published var hide = UserDefaults.standard.bool(forKey:"hide") {
-        didSet { prefs.set(hide,forKey:"hide"); update() }
+        didSet { if !previewOnly { prefs.set(hide,forKey:"hide"); update() } }
     }
     @Published var units:[TX]=[]
     @Published var state="start"
     @Published var last:Date?
     @Published var busy=false
-    @Published var backHover=false
-    @Published var hoveringIcon=false
-    @Published var panelHeightLimit: CGFloat = .greatestFiniteMagnitude
-    @Published var screen: Screen = .home {
-        didSet {
-            if screen == .home {backHover=false; hoveringIcon=false}
-            if !previewOnly && screen == .settings { login=SMAppService.mainApp.status == .enabled }
-            if !previewOnly && screen != oldValue { DispatchQueue.main.async { [weak self] in self?.update() } }
-        }
+    @Published var panelHeightLimit = CGFloat.greatestFiniteMagnitude
+    var showSettings: () -> Void = {}
+    func syncLogin() {
+        if !previewOnly { login = SMAppService.mainApp.status == .enabled }
     }
     @Published var mark = Mark(rawValue:UserDefaults.standard.integer(forKey:"markChoice")-1) ?? .wave {
         didSet { if !previewOnly {prefs.set(mark.rawValue+1,forKey:"markChoice");update()} }
@@ -81,7 +78,7 @@ final class Monitor: ObservableObject {
     private var session:UInt64=0
     private var notified=Set<String>()
     func start(){
-        login=SMAppService.mainApp.status == .enabled
+        syncLogin()
         syncPermission()
         session=presence()
         schedule()
@@ -152,7 +149,7 @@ final class Monitor: ObservableObject {
             if enabled { try SMAppService.mainApp.register() }
             else { try SMAppService.mainApp.unregister() }
         } catch {info="move"}
-        login=SMAppService.mainApp.status == .enabled
+        syncLogin()
         if enabled && !login && info.isEmpty {info="login"}
         if SMAppService.mainApp.status == .requiresApproval { info="login" }
     }

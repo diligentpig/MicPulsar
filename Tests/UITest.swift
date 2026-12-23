@@ -76,16 +76,45 @@ import UserNotifications
     precondition(NoticeAccess.target.query == "id=local.micbar.djiusb")
     precondition(NSWorkspace.shared.urlForApplication(toOpen:NoticeAccess.target) != nil)
     print("Notification link:",NoticeAccess.target)
-    var editSize=Set<String>()
+    precondition(Monitor.refreshInterval(0) == 120 && Monitor.refreshInterval(999) == 120)
+    for seconds in [30, 60, 120, 300] { precondition(Monitor.refreshInterval(seconds) == seconds) }
+    for gauge in 0...7 {
+        for charging in [true, false] {
+            let unit = TX(id: 1, model: "DJI Mic Mini 2", gauge: gauge, charging: charging)
+            precondition(unit.low == (!charging && gauge >= 6))
+        }
+    }
+#if SPARKLE_PREVIEW
+    precondition(Bundle.main.object(forInfoDictionaryKey: "SUEnableAutomaticChecks") as? Bool == true)
+    precondition(Bundle.main.object(forInfoDictionaryKey: "SUAutomaticallyUpdate") as? Bool == false)
+    var progress = DownloadProgress()
+    progress.append(1)
+    precondition(progress.percentage == nil)
+    progress.total = 1000
+    progress.append(419)
+    precondition(progress.percentage == 42)
+    progress.total = 500
+    precondition(progress.percentage == 84)
+    progress.append(80)
+    precondition(progress.percentage == 100)
+    progress.append(10)
+    precondition(progress.percentage == nil)
+    for percent in 1...100 {
+        var sample = DownloadProgress(total: 100)
+        sample.append(UInt64(percent))
+        precondition(sample.percentage == percent)
+    }
+    print("PASS: automatic checks on, downloads off, cumulative and unknown download sizes")
+#endif
     for style in Style.allCases {
         for unit in [TX(id:1,model:"DJI Mic Mini 2",gauge:1,charging:true),TX(id:1,model:"DJI Mic Mini 2",gauge:7,charging:false),nil] {
             for symbol in Mark.allCases {
-            let editing=ImageRenderer(content:StatusArt(style:style,tx:unit,mark:symbol,expanded:true))
-            let closed=ImageRenderer(content:StatusArt(style:style,tx:unit,mark:symbol,expanded:false))
-            editing.scale=3; closed.scale=3
-            let size=editing.nsImage!.size
-            print("Footprint",style,size,closed.nsImage!.size)
-            precondition(size.width==78 && size.height==22 && closed.nsImage!.size.width<=size.width)
+                let natural = ImageRenderer(content: StatusArt(style:style,tx:unit,mark:symbol,minimumWidth:0))
+                let held = ImageRenderer(content: StatusArt(style:style,tx:unit,mark:symbol,minimumWidth:60))
+                natural.scale=3; held.scale=3
+                let size=natural.nsImage!.size
+                precondition(size.height==22 && size.width <= 78 && size.width > 10)
+                precondition(abs(held.nsImage!.size.width - max(60, size.width)) < 0.5)
             }
         }
     }
@@ -108,92 +137,81 @@ import UserNotifications
                 let image=ImageRenderer(content:Bar(style:m.style,tx:m.focus,mark:mark)).nsImage!
                 precondition(image.size.height<=22 && image.size.width>10)
             }
-            var aboutSize = NSSize.zero
-            for screen in [Screen.home,.settings,.icons,.about,.artwork] {
-                m.screen=screen
-                m.finish=Finish.allCases[(slotCount+style.rawValue)%3]
-                host.rootView=Panel(m:m)
-                RunLoop.main.run(until:Date().addingTimeInterval(0.065))
-                host.view.layoutSubtreeIfNeeded()
-                let size=host.view.fittingSize
-                if screen == .about {aboutSize = size}
-                if screen == .artwork {precondition(size == aboutSize)}
-                if screen == .settings {
-                    editSize.insert(NSStringFromSize(size))
-                }
-                print(style.label,slotCount,screen,size)
-                let expected=Panel.width
-                precondition(abs(size.width-expected)<1 && size.height>100 && size.height<610 && (slotCount != 4 || screen != .home || size.height>350))
-                count+=1
+            precondition(m.focus?.id == (slotCount == 0 ? nil : 1))
+            for finish in Finish.allCases {
+                m.finish = finish
+                host.rootView = Panel(m: m)
+                RunLoop.main.run(until:Date().addingTimeInterval(0.025))
+                let size = host.sizeThatFits(in: NSSize(width: Panel.width, height: CGFloat.greatestFiniteMagnitude))
+                precondition(size.width == Panel.width && size.height > 100 && size.height < 610)
+                if slotCount == 4 { precondition(size.height > 350) }
+                count += 1
             }
         }
     }
     }
-    precondition(editSize.count == 1)
+    let sample = Home(m:m, sampleCount:2).units
+    precondition(sample.count == 2 && sample[0].pct == 70 && sample[1].pct == 20 && m.units.count == 4)
     m.language = .system
     m.preferred=["zh-CN"]
-    precondition(m.l.zh)
+    precondition(m.l.zh && m.l.alternateName == "MicPulsar")
     m.preferred=["en-US"]
-    precondition(!m.l.zh)
-    print("PASS: \(count) native layouts, \(menuCount) menu images, language fallback")
+    precondition(!m.l.zh && m.l.alternateName == "麦冲星")
+    print("PASS: \(count) battery layouts, \(menuCount) menu images, dual preview, language fallback")
 }
 
-private let products=["DJI Mic Mini","DJI Mic Mini 2","DJI Mic Mini 2S"]
-private func unit(_ index:Int)->TX {TX(id:1,model:products[index],gauge:3,charging:false)}
+private func unit(_ index: Int) -> TX {
+    TX(id: 1, model: ["DJI Mic Mini","DJI Mic Mini 2","DJI Mic Mini 2S"][index], gauge: 3, charging: false)
+}
+
+@MainActor private func capture(_ window: NSWindow, _ path: String) {
+    let view = window.contentView!
+    window.displayIfNeeded()
+    let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:path))
+}
+
+// Render native controls using a real host rather than ImageRenderer placeholders.
 @MainActor func preview(_ file:String) {
-    for lang in [Language.chinese,.english] {
-        let zh=lang == .chinese
-        let models=[Screen.home,.settings,.about,.icons,.artwork].map { screen -> Monitor in
-            let m=Monitor();m.previewOnly=true;m.screen=screen;m.style = .ring
-            m.mark = .pulsar;m.finish = .graphite;m.units=[unit(1)];m.alerts=true;m.state="ok"
-            m.language=lang
-            return m
-        }
-        let names=zh ? ["首屏","设置","关于"]:["Battery","Settings","About"]
-        let view=HStack(alignment:.top,spacing:18){
-            ForEach(0..<3,id:\.self){i in
-                VStack(spacing:12){
-                    Text(names[i]).font(.system(size:15,weight:.semibold))
-                    if i==0 {
-                        HStack(spacing:15){
-                            Image(systemName:"battery.75percent").font(.system(size:16))
-                            Bar(style:.ring,tx:unit(1),mark:.pulsar).padding(.horizontal,6).padding(.vertical,3).background(.black.opacity(0.09),in:RoundedRectangle(cornerRadius:7))
-                            Image(systemName:"wifi").font(.system(size:14))
-                            Text("11:06").font(.system(size:13,weight:.medium))
-                        }.frame(width:Panel.width,height:34).background(.white.opacity(0.55),in:RoundedRectangle(cornerRadius:10))
-                    }
-                    Panel(m:models[i]).background(Color(white:0.98),in:RoundedRectangle(cornerRadius:18)).shadow(color:.black.opacity(0.12),radius:10,y:5)
-                }
-            }
-        }.padding(24).background(LinearGradient(colors:[Color(red:0.87,green:0.94,blue:0.96),Color(red:0.75,green:0.84,blue:0.89),Color(red:0.83,green:0.86,blue:0.94)],startPoint:.topLeading,endPoint:.bottomTrailing)).environment(\.colorScheme,.light)
-        png(view,file+(zh ? "-ZH":"-EN")+".png")
+    let m = Monitor()
+    m.previewOnly = true
+    m.style = .ring; m.mark = .wave; m.finish = .graphite
+    m.units = [unit(1)]; m.alerts = true; m.state = "ok"
+    let session = SettingsSession()
+    let window = SettingsWindow(m: m, session: session)
+    window.orderFrontRegardless()
+    defer { window.close() }
+    func snapshot(_ name: String) {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.21))
+        capture(window, file + name + ".png")
+    }
+    for lang in [Language.chinese, .english] {
+        let suffix = lang == .chinese ? "-ZH" : "-EN"
+        m.language = lang
+        m.hide = false
+        window.appearance = NSAppearance(named: .aqua)
+        session.select(.general)
+        snapshot(suffix)
+        session.select(.appearance)
+        session.dual = false
+        snapshot(suffix + "-Appearance")
+        session.dual = true
+        window.appearance = NSAppearance(named: .darkAqua)
+        snapshot(suffix + "-Dual")
+        window.appearance = NSAppearance(named: .aqua)
+        session.select(.about)
+        snapshot(suffix + "-About")
+        session.select(.general)
 #if SPARKLE_PREVIEW
-        // The production feed has no newer release during local development.
         Updates.shared.phase = .available("1.3.4")
-        let reminder = HStack(alignment:.top,spacing:16) {
-            ForEach([0,1], id:\.self) { i in
-                Panel(m:models[i]).background(Color(white:0.98),in:RoundedRectangle(cornerRadius:18))
-            }
-        }.padding(22).background(Color(red:0.83,green:0.88,blue:0.93)).environment(\.colorScheme,.light)
-        png(reminder,file+(zh ? "-ZH":"-EN")+"-Update.png")
+        snapshot(suffix + "-Update")
+        Updates.shared.beginDownload(length: 1000)
+        Updates.shared.received(420)
+        snapshot(suffix + "-Download")
         Updates.shared.phase = .idle
 #endif
-        let gallery = HStack(alignment:.top,spacing:16) {
-            ForEach([3,2,4],id:\.self) { i in
-                Panel(m:models[i]).background(Color(white:0.98),in:RoundedRectangle(cornerRadius:16))
-                    .shadow(color:.black.opacity(0.12),radius:8,y:4)
-            }
-        }.padding(20).background(Color(red:0.82,green:0.87,blue:0.93)).environment(\.colorScheme,.light)
-        png(gallery,file+(zh ? "-ZH":"-EN")+"-Overview.png")
-        models[3].style = .ring
-        let dark=Panel(m:models[3]).background(Color(white:0.16)).environment(\.colorScheme,.dark)
-        png(dark,file+(zh ? "-ZH":"-EN")+"-Icons.png")
-        if !zh {
-            models[1].style = .stack
-            models[1].info="move"
-            let darkSettings=Panel(m:models[1]).background(Color(white:0.16)).environment(\.colorScheme,.dark)
-            png(darkSettings,file+"-stack.png")
-        }
+        png(Panel(m:m).background(Color(white:0.98)).environment(\.colorScheme, .light), file + suffix + "-Battery.png")
     }
 }
 
@@ -253,7 +271,6 @@ private func unit(_ index:Int)->TX {TX(id:1,model:products[index],gauge:3,chargi
         precondition(abs(tip-rect.midX)<=0.5)
     }
     let compact=button.image!.size.width
-    let expandedWidth=frame.width+78-compact
 #if SPARKLE_PREVIEW
     let updates = Updates.shared
     for selector in ["updater:didFindValidUpdate:", "updater:userDidMakeChoice:forUpdate:state:",
@@ -294,35 +311,24 @@ private func unit(_ index:Int)->TX {TX(id:1,model:products[index],gauge:3,chargi
     let initial=window.frame
     var maxX:CGFloat=0, maxTop:CGFloat=0, samples=0
     print("Initial",initial)
-    let changes:[(Screen,Style)]=[
-        (.settings,m.style),(.icons,m.style),(.settings,m.style),(.home,m.style),
-        (.settings,.ring),(.icons,.ring),(.settings,.ring),(.about,.ring),(.artwork,.ring),(.about,.ring),(.settings,.ring),
-        (.home,.ring),(.settings,.ring),(.settings,.digits),(.home,.digits),(.settings,.digits),
-        (.icons,.digits),(.settings,.digits),(.settings,.stack),(.home,.stack),(.settings,.stack),
-        (.about,.stack),(.artwork,.stack),(.about,.stack),(.settings,.stack),(.settings,.ring),(.home,.ring)]
-    for (screen,style) in changes {
-        m.style=style
-        m.screen=screen
+    for i in 0..<18 {
+        m.units = (0..<[1,2,4][i%3]).map { TX(id:$0+1,model:"DJI Mic Mini 2",gauge:3+$0,charging:false) }
         delegate.draw()
         if simulated {
-            var frame=bar.frame
-            frame.origin.x=frame.maxX-expandedWidth
-            frame.size.width=expandedWidth
-            bar.setFrame(frame,display:true)
+            var f = frame
+            f.origin.x += i.isMultiple(of: 2) ? 5 : -5
+            bar.setFrame(f,display:true)
         }
-        for _ in 0..<14 {
-            step(0.009)
+        for _ in 0..<10 {
+            step(0.01)
             let f=window.frame
             maxX=max(maxX,abs(f.minX-initial.minX),abs(f.maxX-initial.maxX))
             maxTop=max(maxTop,abs(f.maxY-initial.maxY))
             samples+=1
-            precondition(window.isVisible && delegate.item.button?.image?.size.width == 78)
+            precondition(window.isVisible)
         }
         checkArrow()
-        print("Anchor",screen,style,window.frame)
-        // An outer frame and its cached fitting size can agree while both
-        // still describe the home page. Compare against a fresh page layout.
-        let reference=ImageRenderer(content:Panel(m:m).fixedSize()).nsImage!.size
+        let reference=ImageRenderer(content:Home(m:m)).nsImage!.size
         let body=delegate.host.view
         let actual=window.convertToScreen(body.convert(body.bounds,to:nil))
         precondition(abs(actual.height-reference.height)<1 && actual.width==Panel.width)
@@ -330,51 +336,86 @@ private func unit(_ index:Int)->TX {TX(id:1,model:products[index],gauge:3,chargi
         precondition(window.frame.height==actual.height+10)
         precondition((window.contentView as! NSVisualEffectView).maskImage?.size==window.frame.size)
     }
-    m.screen = .home
-    m.screen = .icons
-    m.screen = .home
-    m.screen = .settings
-    step(0.12)
-    precondition(window.frame.height==ImageRenderer(content:Panel(m:m)).nsImage!.size.height+10)
-#if SPARKLE_PREVIEW
-    let fullHeight = window.frame.height
-    for phase:UpdatePhase in [.available("1.3.4"), .downloading, .ready, .idle] {
-        updates.phase = phase
-        step(0.1)
-        precondition(window.frame.height == fullHeight && dot.isHidden)
-    }
-    let limit=m.panelHeightLimit
-    m.panelHeightLimit=430
-    step(0.3)
-    print("Short screen",window.frame.height)
-    precondition(window.frame.height == 440)
-    m.panelHeightLimit=limit
-    step(0.2)
-    precondition(window.frame.height == fullHeight)
-    print("PASS: Sparkle callbacks, badge handoff, stable update rows and height limit")
-#endif
-    m.style=Style(rawValue:Int(CommandLine.arguments.last ?? "") ?? 1) ?? .ring
-    m.screen = .icons
-    delegate.draw()
-    step(0.1)
-    click()
-    precondition(!delegate.pop.isVisible)
-    step(0.12)
     print("Samples",samples,"max horizontal drift",maxX,"max top drift",maxTop)
-    guard maxX<=0.5 && delegate.item.button?.image?.size.width==compact else {exit(3)}
-    if simulated {bar.setFrame(frame,display:true)}
+    precondition(maxX<=0.5 && maxTop<=0.5)
+    m.panelHeightLimit=300
+    step(0.2)
+    precondition(window.frame.height==310)
+    m.units=[unit(1)]
+    step(0.15)
+    precondition(button.image!.size.width == compact)
+    m.showSettings()
+    step(0.45)
+    guard let settings=delegate.settingsWindow else { fatalError("Missing settings window") }
+    let session = delegate.settingsSession
+    precondition(settings.isVisible && !delegate.pop.isVisible && session.page == .general)
+    precondition(settings.frame.size == SettingsWindow.initialSize)
+    let settingsFrame = settings.frame
+    for page in SettingsPage.allCases {
+        session.select(page)
+        step(0.12)
+        precondition(settings.frame == settingsFrame && button.image!.size.width == compact)
+    }
+    session.zoom = true
+    step(0.12)
+    settings.cancelOperation(nil)
+    precondition(settings.isVisible && !session.zoom)
+    session.select(.appearance)
+    for style in [Style.digits, .ring, .stack, .digits, .stack, .ring] {
+        let previous = button.image!.size.width
+        m.style = style
+        delegate.draw()
+        step(0.045)
+        precondition(button.image!.size.width >= previous - 0.5)
+    }
+    step(0.65)
+    let ringWidth=button.image!.size.width
+    precondition(ringWidth < 30)
+    for mark in Mark.allCases {
+        for finish in Finish.allCases {
+            m.mark = mark
+            m.finish = finish
+            session.dual.toggle()
+            delegate.draw()
+            step(0.025)
+            precondition(button.image!.size.width == ringWidth && m.units.count == 1)
+        }
+    }
+    print("PASS: general, appearance, about, zoom, compact width after burst and isolated dual preview")
+#if SPARKLE_PREVIEW
+    for phase: UpdatePhase in [.available("1.3.4"), .downloading, .ready, .idle] {
+        updates.phase = phase
+        step(0.10)
+        precondition(settings.frame == settingsFrame)
+        precondition(delegate.settingsSession.showBadge == (phase.hasBadge && settings.isKeyWindow))
+    }
+    print("PASS: Sparkle callbacks and badge handoff")
+#endif
+    for width in [690, 940] {
+        let size=NSSize(width:width,height:width==690 ? 436:582)
+        settings.setFrame(NSRect(origin:settingsFrame.origin,size:size),display:true)
+        for language in [Language.english, .chinese] {
+            m.language=language
+            for page in SettingsPage.allCases {
+                session.select(page)
+                step(0.08)
+                precondition(settings.contentView?.bounds.size == size && settings.frame.size == size)
+            }
+        }
+    }
+    click()
+    step(0.16)
+    precondition(delegate.pop.isVisible)
+    m.showSettings()
+    step(0.2)
+    precondition(delegate.settingsWindow === settings && !delegate.pop.isVisible && session.page == .general)
+    settings.performClose(nil)
+    step(0.3)
+    precondition(!settings.isVisible && delegate.item.isVisible)
     click()
     step(0.15)
-    precondition(delegate.pop.isVisible && m.screen == .home && button.image!.size.width==compact)
-    m.screen = .settings
-    delegate.draw()
-    step(0.1)
-    click()
-    precondition(!delegate.pop.isVisible)
-    step(0.1)
-    click()
-    step(0.15)
+    precondition(delegate.pop.isVisible && button.image!.size.width == ringWidth)
     delegate.pop.cancelOperation(nil)
     precondition(!delegate.pop.isVisible)
-    print("PASS: toggle from home, settings and icons, Escape, arrow alignment and compact reopen")
+    print("PASS: single settings window, two sizes × two languages × three tabs, close, reopen, Escape and arrow")
 }

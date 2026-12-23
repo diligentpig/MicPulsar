@@ -8,7 +8,7 @@
 
 When two people are wearing mics, the battery that matters is the one about to run out. MicPulsar puts the **lowest available reading** in your menu bar. Click it to see each transmitter’s model, battery estimate and charging status.
 
-![MicPulsar battery panel, layout preview and About view with sample data](docs/images/MicPulsar-EN.png)
+![Appearance settings and live battery preview with sample data](docs/images/MicPulsar-EN.png)
 
 ## Compatibility
 
@@ -29,7 +29,7 @@ MicPulsar monitors **one receiver** and can display multiple transmitters. It do
 
 The preview is ad hoc signed and has not been notarized by Apple. It uses a library validation exception for testing Sparkle. macOS may block first launch. Review the source and verify the DMG checksum before installing. If your Mac requires notarized software, use the source build below or wait for a notarized release.
 
-Quit any earlier copy. Open the DMG and drag **MicPulsar.app** into **Applications** in Finder. Eject the DMG and launch the installed app. Open **Settings → Software Update → Check for Updates…**. In 1.3.1 and 1.3.2, check under **About MicPulsar** instead. You can enable automatic checks and downloads separately. A downloaded update installs when you quit or choose **Install and Relaunch**.
+Quit any earlier copy. Open the DMG and drag **MicPulsar.app** into **Applications** in Finder. Eject the DMG and launch the installed app. In the redesigned window, open **Settings → General → Software Update → Check for Updates…**. In 1.3.3, open **Settings → Software Update**. In 1.3.1 and 1.3.2, check under **About MicPulsar** instead. New installations of the redesigned preview check automatically. Downloads require a separate opt-in. A downloaded update installs when you quit or choose **Install and Relaunch**.
 
 **Building from source?** Install the Xcode Command Line Tools and run these commands in a macOS desktop session. The default build uses only Apple frameworks. See [Development](docs/Development.md) for the separate Sparkle preview build.
 
@@ -42,9 +42,9 @@ open build/MicPulsar.app
 
 1. Connect your USB receiver and turn on the paired transmitter. Allow a few seconds for the first reading.
 2. Click the menu bar icon to inspect the transmitters. Use **↻** to refresh immediately or enable **Low battery alerts** for local notifications.
-3. Open **…** to preview **Ring**, **Percent** or **Stacked**. Under **Icons**, choose Solid, Wave, Outline, Wireless or Pulsar. You can also change the transmitter artwork.
+3. Open the gear button and select **Appearance** to preview **Ring**, **Percent** or **Stacked**. Choose Solid, Wave, Outline, Wireless or Pulsar. You can also change the transmitter artwork.
 
-The default refresh interval is one minute. Choose 30 seconds, 1, 2 or 5 minutes in Settings. The app follows your system language unless you select English or Chinese.
+The default refresh interval is two minutes. Choose 30 seconds, 1, 2 or 5 minutes in Settings. The app follows your system language unless you select English or Chinese.
 
 ## Why does the percentage jump?
 

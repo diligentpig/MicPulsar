@@ -81,7 +81,7 @@ struct Glyph:View {
                     }.offset(y:1.15).blendMode(.destinationOut)
                 }
             }
-        }.frame(width:18,height:18).compositingGroup()
+        }.frame(width:18,height:18).drawingGroup()
          .rotationEffect(.degrees(mark == .solid && !small ? -10:0))
          .scaleEffect(side/18).frame(width:side+1,height:side+1)
     }
@@ -181,13 +181,13 @@ struct Bar: View {
     }
 }
 
-// Reserve space from the first visit to appearance settings until close.
+// Retain the widest image only during a burst of style changes.
 struct StatusArt: View {
-    let style:Style, tx:TX?, mark:Mark, expanded:Bool
+    let style:Style, tx:TX?, mark:Mark, minimumWidth:CGFloat
     var body: some View {
         Bar(style:style,tx:tx,mark:mark)
             .foregroundStyle(tx?.low == true ? Color(red:0.99,green:0.23,blue:0.19):Color.black)
-            .frame(width:expanded ? 78:nil,height:22,alignment:.center)
+            .frame(minWidth:minimumWidth,alignment:.center)
     }
 }
 struct PulsarGlyph: View {
@@ -208,6 +208,6 @@ struct PulsarGlyph: View {
                     p.addArc(center:c, radius:5.65+CGFloat(i)*2.28,startAngle:.degrees(90-half),endAngle:.degrees(90+half),clockwise:false)
                 }.stroke(style:StrokeStyle(lineWidth:i == 0 ? 1.55:1.35,lineCap:.round))
             }
-        }.frame(width:18,height:18).compositingGroup()
+        }.frame(width:18,height:18).drawingGroup()
     }
 }

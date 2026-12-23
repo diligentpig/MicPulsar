@@ -23,6 +23,7 @@ enum Language: String, CaseIterable {
 struct Labels {
     let zh: Bool
     var product:String { self("麦冲星","MicPulsar") }
+    var alternateName:String { self("MicPulsar","麦冲星") }
     func callAsFunction(_ chinese: String, _ english: String) -> String { zh ? chinese : english }
     func language(_ choice: Language) -> String {
         switch choice {

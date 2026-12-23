@@ -34,7 +34,7 @@ wait "$pid"
 
 Look for active and inactive snapshots on each display and no layout recursion warning. A run with simulated menu bar placement does not verify multi-display startup.
 
-To render new screenshots, run the following command. The preview uses simulated transmitters and can reflect saved display preferences.
+To render new screenshots, run the following command. The preview uses sample readings. The files ending in `-ZH-Appearance.png` and `-EN-Appearance.png` are the source images for the two README pages.
 
 ```sh
 build/MicPulsar.app/Contents/MacOS/MicPulsar --preview "$PWD/build/MicPulsar"
@@ -80,7 +80,7 @@ For a sleep or reconnect issue, the Receiver log records status transitions, wak
 1. [Receiver.m](../Sources/Receiver.m) looks for a matching USB vendor interface. It reads incoming reports and validates frame lengths, checksums and channel masks. Some receiver variants require a temporary alternate interface setting. The app restores it before closing the interface.
 2. The parser matches model names to transmitter addresses. It waits for two matching battery reports. A missing identity yields a generic label. A receiver product ID alone does not identify a transmitter model.
 3. [Model.swift](../Sources/Model.swift) schedules refreshes, checks the USB registry for reconnects, tracks notification state and selects the lowest readable battery level. On wake it discards any in-flight result and reads again, even if the USB registry ID is unchanged. A wake read that returns `timeout`, `busy`, `unknown` or `unlinked` gets one retry after three seconds. Any intervening refresh cancels that retry.
-4. [Art.swift](../Sources/Art.swift) maps the gauge to a display estimate. [Panel.swift](../Sources/Panel.swift) renders the panel content. [main.swift](../Sources/main.swift) keeps the natural icon width on first opening the battery view. Entering Settings or Icons reserves 78 points until the panel closes, including on return to the battery view. [MenuPanel.swift](../Sources/MenuPanel.swift) keeps the top-left corner fixed and tracks the button center independently for the arrow. A second click closes the panel from any page.
+4. [Art.swift](../Sources/Art.swift) maps the gauge to a display estimate. [Panel.swift](../Sources/Panel.swift) renders the panel content. [main.swift](../Sources/main.swift) keeps the natural icon width when opening either window. Rapid style changes hold the widest recent menu icon for 550 ms. [Settings.swift](../Sources/Settings.swift) hosts one reusable window with General, Appearance and About. Its controls share the live monitor. [Appearance.swift](../Sources/Appearance.swift) renders one or two sample transmitters without modifying the live readings. [MenuPanel.swift](../Sources/MenuPanel.swift) keeps the top-left corner fixed and tracks the button center independently for the arrow. A second click closes the panel from any page.
 
 When adding a device, include a synthetic fixture in [Test.m](../Tests/Test.m). Report parser coverage and physical verification separately. Include firmware versions when available and remove identifying details from reports.
 
@@ -93,7 +93,9 @@ bash build.sh build/preview --sparkle-preview
 bash scripts/test.sh build/preview
 ```
 
-The preview uses an ad hoc signature with a Debug library validation exception. Do not use this exception for a production build. The app verifies both the signed feed and the ZIP using the embedded public key. The preview mirrors the semantic version into both bundle version fields. Automatic checks are opt-in under Settings → Software Update. Local forks should use their own app identifier, signing key and feed before distribution.
+The preview uses an ad hoc signature with a Debug library validation exception. Do not use this exception for a production build. The app verifies both the signed feed and the ZIP using the embedded public key. The preview mirrors the semantic version into both bundle version fields. Automatic checks default to on. Automatic downloads default to off. Users can change both in Settings → General → Software Update. The standard Sparkle driver reports byte counts during interactive downloads. When a background transfer has no byte counts, the view shows indeterminate progress. Local forks should use their own app identifier, signing key and feed before distribution.
+
+For a local trial before the localized feeds are published, use `MIC_PULSAR_LOCAL_TRIAL=1 bash build.sh build/trial --sparkle-preview`. Only the trial checks for the selected feed with an HTTP HEAD request and uses the original signed feed until it sees a successful response. Do not distribute trial builds.
 
 ### Localized release notes
 
