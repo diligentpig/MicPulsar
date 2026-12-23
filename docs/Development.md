@@ -93,7 +93,7 @@ bash build.sh build/preview --sparkle-preview
 bash scripts/test.sh build/preview
 ```
 
-The preview uses an ad hoc signature with a Debug library validation exception. Do not use this exception for a production build. The app verifies both the signed feed and the ZIP using the embedded public key. The preview mirrors the semantic version into both bundle version fields. Automatic checks start only when enabled in About. Local forks should use their own app identifier, signing key and feed before distribution.
+The preview uses an ad hoc signature with a Debug library validation exception. Do not use this exception for a production build. The app verifies both the signed feed and the ZIP using the embedded public key. The preview mirrors the semantic version into both bundle version fields. Automatic checks are opt-in under Settings → Software Update. For each release, add a `## MAJOR.MINOR.PATCH` section with plain `- ` bullet points to both changelogs. Run `bash scripts/package-preview.sh` to embed that version’s English and Chinese notes in the signed feed. Publish the DMG, ZIP and SHA256.txt first, then verify the public download before updating appcast.xml. Local forks should use their own app identifier, signing key and feed before distribution.
 
 ## Local packaging
 

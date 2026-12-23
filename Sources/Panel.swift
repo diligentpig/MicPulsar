@@ -61,6 +61,14 @@ struct SmallSwitch: ToggleStyle {
 // The live panel and its miniature use exactly the same content and spacing.
 struct Home: View {
     @ObservedObject var m:Monitor
+#if SPARKLE_PREVIEW
+    @ObservedObject private var updates = Updates.shared
+    private var updateHint: String {
+        !sample && updates.phase.hasBadge ? " · " + updates.phase.action(l) : ""
+    }
+#else
+    private var updateHint: String { "" }
+#endif
     var l:Labels {m.l}
     var sample=false
     var units:[TX] { sample ? [m.example]:m.units }
@@ -93,7 +101,16 @@ struct Home: View {
             }.buttonStyle(.plain).disabled(!sample && m.busy).help(l("立即刷新","Refresh now")).accessibilityLabel(l("立即刷新","Refresh now"))
             Button {if !sample {m.screen = .settings}} label:{
                 Image(systemName:"ellipsis").font(.system(size:15,weight:.semibold)).frame(width:22,height:22).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(l("外观与设置","Appearance and settings")).accessibilityLabel(l("设置","Settings"))
+#if SPARKLE_PREVIEW
+                    .overlay(alignment:.topTrailing) {
+                        if !sample && updates.phase.hasBadge {
+                            Circle().fill(Color(nsColor:.systemBlue)).frame(width:6,height:6)
+                                .offset(x:2,y:-1).allowsHitTesting(false)
+                        }
+                    }
+#endif
+            }.buttonStyle(.plain).help(l("外观与设置","Appearance and settings")+updateHint)
+                .accessibilityLabel(l("设置","Settings")+updateHint)
         }
     }
     var body:some View {
@@ -140,6 +157,7 @@ struct Home: View {
 
 struct PreviewBlock:View {
     @ObservedObject var m:Monitor
+    var compact = false
     var l:Labels {m.l}
     @Environment(\.colorScheme) var scheme
     var body:some View {
@@ -156,9 +174,10 @@ struct PreviewBlock:View {
                 Text(l("展开后","Panel")).font(.system(size:11,weight:.medium)).foregroundStyle(.secondary).padding(.leading,12).padding(.top,12)
                 Home(m:m,sample:true).background(scheme == .dark ? Color(white:0.22):.white,in:RoundedRectangle(cornerRadius:16))
                     .shadow(color:.black.opacity(0.14),radius:8,y:4)
-                    .scaleEffect(0.68).frame(width:236,height:194)
+                    .scaleEffect(compact ? 0.53 : 0.68)
+                    .frame(width:compact ? 184 : 236,height:compact ? 151 : 194)
                     .frame(maxWidth:.infinity).offset(x:21)
-            }.frame(height:208)
+            }.frame(height:compact ? 160 : 208)
         }.background(LinearGradient(colors:[Color.blue.opacity(0.12),Color.indigo.opacity(0.085)],startPoint:.topLeading,endPoint:.bottomTrailing))
         .clipShape(RoundedRectangle(cornerRadius:13)).allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -218,46 +237,63 @@ struct Panel: View {
             nav(l("麦冲星设置","MicPulsar Settings"),back:.home)
             Button{m.screen = .icons} label:{HStack(spacing:4){Text(l("图标","Icons"));Image(systemName:"chevron.right").font(.caption)}.padding(.horizontal,5).frame(minHeight:32).contentShape(Rectangle())}.buttonStyle(.plain).foregroundStyle(Color.accentColor)
         }
-        styles
-        subtitle
-        PreviewBlock(m:m)
-        HStack {
-            Text(l("自动刷新","Auto refresh")).lineLimit(1).minimumScaleFactor(0.90)
-            Spacer()
-            HStack(spacing:2){
-                ForEach([30,60,120,300],id:\.self){s in
-                    Button{m.interval=s} label:{
-                        Text(s==30 ? l("30 秒","30 sec"):l("\(s/60) 分钟","\(s/60) min")).font(.system(size:11,weight:m.interval==s ? .semibold:.regular))
-                            .frame(width:51,height:22).contentShape(Rectangle())
-                            .background(m.interval==s ? Color(nsColor:.controlBackgroundColor):.clear,in:RoundedRectangle(cornerRadius:6))
-                    }.buttonStyle(.plain).accessibilityAddTraits(m.interval==s ? .isSelected:[])
-                }
-            }.padding(2).background(.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
+        ViewThatFits(in: .vertical) {
+            settingsOptions.fixedSize(horizontal:false, vertical:true)
+            ScrollView { settingsOptions }
+                .scrollBounceBehavior(.basedOnSize)
         }
-        HStack {
-            Text(l("语言","Language"))
-            Spacer()
-            HStack(spacing:2){
-                ForEach(Language.allCases,id:\.rawValue){choice in
-                    Button{m.language=choice} label:{
-                        Text(l.language(choice)).font(.system(size:11,weight:m.language==choice ? .semibold:.regular))
-                            .frame(width:68.65,height:22).contentShape(Rectangle())
-                            .background(m.language==choice ? Color(nsColor:.controlBackgroundColor):.clear,in:RoundedRectangle(cornerRadius:6))
-                    }.buttonStyle(.plain).accessibilityAddTraits(m.language==choice ? .isSelected:[])
-                }
-            }.padding(2).background(.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
-        }
-        Group {
-            Toggle(l("登录时启动","Open at login"),isOn:Binding(get:{m.login},set:m.setLogin))
-            Toggle(l("拔下接收器后隐藏图标","Hide icon when receiver is unplugged"),isOn:$m.hide)
-        }.toggleStyle(SmallSwitch(l:l))
-        if m.hide {Text(l("重新打开麦冲星或插入接收器可恢复图标。","Reopen MicPulsar or plug in the receiver to bring the icon back.")).font(.caption).foregroundStyle(.secondary)}
-        if !m.info.isEmpty {Text(l.info(m.info)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+#if SPARKLE_PREVIEW
+        Divider()
+        UpdateControls(l:l).fixedSize(horizontal:false,vertical:true)
+#endif
         Divider()
         HStack{
             Button{m.screen = .about}label:{Label(l("关于麦冲星","About MicPulsar"),systemImage:"info.circle")}.buttonStyle(.plain)
             Spacer()
             Button{NSApp.terminate(nil)}label:{Text(l("退出麦冲星","Quit MicPulsar")).padding(.horizontal,10).padding(.vertical,5).background(.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:7))}.buttonStyle(.plain)
+        }.fixedSize(horizontal:false, vertical:true)
+    }
+    var settingsOptions:some View {
+        VStack(spacing:8) {
+            styles
+            subtitle
+#if SPARKLE_PREVIEW
+            PreviewBlock(m:m, compact:true)
+#else
+            PreviewBlock(m:m)
+#endif
+            HStack {
+                Text(l("自动刷新","Auto refresh")).lineLimit(1).minimumScaleFactor(0.90)
+                Spacer()
+                HStack(spacing:2){
+                    ForEach([30,60,120,300],id:\.self){s in
+                        Button{m.interval=s} label:{
+                            Text(s==30 ? l("30 秒","30 sec"):l("\(s/60) 分钟","\(s/60) min")).font(.system(size:11,weight:m.interval==s ? .semibold:.regular))
+                                .frame(width:51,height:22).contentShape(Rectangle())
+                                .background(m.interval==s ? Color(nsColor:.controlBackgroundColor):.clear,in:RoundedRectangle(cornerRadius:6))
+                        }.buttonStyle(.plain).accessibilityAddTraits(m.interval==s ? .isSelected:[])
+                    }
+                }.padding(2).background(.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
+            }
+            HStack {
+                Text(l("语言","Language"))
+                Spacer()
+                HStack(spacing:2){
+                    ForEach(Language.allCases,id:\.rawValue){choice in
+                        Button{m.language=choice} label:{
+                            Text(l.language(choice)).font(.system(size:11,weight:m.language==choice ? .semibold:.regular))
+                                .frame(width:68.65,height:22).contentShape(Rectangle())
+                                .background(m.language==choice ? Color(nsColor:.controlBackgroundColor):.clear,in:RoundedRectangle(cornerRadius:6))
+                        }.buttonStyle(.plain).accessibilityAddTraits(m.language==choice ? .isSelected:[])
+                    }
+                }.padding(2).background(.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
+            }
+            Group {
+                Toggle(l("登录时启动","Open at login"),isOn:Binding(get:{m.login},set:m.setLogin))
+                Toggle(l("拔下接收器后隐藏图标","Hide icon when receiver is unplugged"),isOn:$m.hide)
+            }.toggleStyle(SmallSwitch(l:l))
+            if m.hide {Text(l("重新打开麦冲星或插入接收器可恢复图标。","Reopen MicPulsar or plug in the receiver to bring the icon back.")).font(.caption).foregroundStyle(.secondary)}
+            if !m.info.isEmpty {Text(l.info(m.info)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
         }
     }
     func choice<V:View>(_ label:String,active:Bool,action:@escaping ()->Void,@ViewBuilder icon:()->V)->some View {
@@ -320,9 +356,6 @@ struct Panel: View {
                 Text(l("版本 ","Version ") + version).font(.callout).foregroundStyle(.secondary)
             }
             Text("diligentpig & Codex").font(.system(size:13,weight:.medium)).padding(.top,2).accessibilityLabel(l("作者 diligentpig & Codex","By diligentpig & Codex"))
-#if SPARKLE_PREVIEW
-            UpdateControls(l:l)
-#endif
         }.padding(.bottom,6)
         VStack(alignment:.leading,spacing:7){
             Label(l("电量为什么是估算值？","Why is the percentage an estimate?"),systemImage:"battery.75percent").font(.system(size:13,weight:.semibold))
@@ -332,14 +365,16 @@ struct Panel: View {
     var body: some View {
         if m.screen == .home { Home(m:m) }
         else {
-            VStack(spacing:10){
+            VStack(spacing:m.screen == .settings ? 8 : 10){
                 switch m.screen {
                 case .settings: settings
                 case .icons: icons
                 case .about, .artwork: about
                 case .home: EmptyView()
                 }
-            }.padding(16).frame(width:Self.width).fixedSize(horizontal:false,vertical:true)
+            }.padding(16).frame(width:Self.width)
+            .frame(maxHeight:m.screen == .settings ? m.panelHeightLimit : nil)
+            .fixedSize(horizontal:false,vertical:true)
             // Preserve the measured About height so zoom never moves the popover.
             .opacity(m.screen == .artwork ? 0 : 1)
             .allowsHitTesting(m.screen != .artwork)

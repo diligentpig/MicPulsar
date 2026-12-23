@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UserNotifications
 
 struct MenuContent:View {
@@ -18,6 +19,10 @@ final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotif
     var host:NSHostingController<MenuContent>!
     var reveal=false
     private var expanded=false
+#if SPARKLE_PREVIEW
+    private(set) var updateDot = StatusUpdateDot(frame:.zero)
+    private var updateObservation: AnyCancellable?
+#endif
     private(set) var buttonReady=false
     func configureItem() {
         item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
@@ -47,6 +52,16 @@ final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotif
         button.action=#selector(toggle)
         button.imagePosition = .imageOnly
         button.sendAction(on:.leftMouseDown)
+#if SPARKLE_PREVIEW
+        // A separate subview keeps the status icon templated and its width stable.
+        let y = button.isFlipped ? 2 : button.bounds.height - 9
+        updateDot.frame = NSRect(x:button.bounds.width-8,y:y,width:7,height:7)
+        updateDot.autoresizingMask = [.minXMargin, button.isFlipped ? .maxYMargin : .minYMargin]
+        updateDot.isHidden = true
+        button.addSubview(updateDot)
+        updateObservation = Updates.shared.$phase.receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.draw() }
+#endif
         buttonReady=true
         draw()
         if reveal && !pop.isVisible {toggle(button)}
@@ -83,7 +98,12 @@ final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotif
         if let image, image.size.height > 22 {
             image.size=NSSize(width:22*image.size.width/image.size.height,height:22)
         }
-        let tip=m.units.isEmpty ? m.message:m.units.map(m.l.tip).joined(separator:"\n")
+        var tip=m.units.isEmpty ? m.message:m.units.map(m.l.tip).joined(separator:"\n")
+#if SPARKLE_PREVIEW
+        let phase=Updates.shared.phase
+        updateDot.isHidden = !phase.hasBadge || pop.isVisible
+        if phase.hasBadge { tip += "\n" + m.l("软件更新","Software Update") + " · " + phase.action(m.l) }
+#endif
         item.button?.image=image
         item.button?.toolTip=tip
         item.button?.setAccessibilityLabel(m.l.product+" · "+tip)
@@ -94,8 +114,17 @@ final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotif
         m.syncLocale()
         m.syncPermission()
         m.screen = .home
+        if let window = button.window, let screen = window.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            let rect = window.convertToScreen(button.convert(button.bounds, to:nil))
+            let top = window.frame.height > 0 ? min(rect.minY,visible.maxY) : visible.maxY
+            m.panelHeightLimit = max(180, floor(top - visible.minY - 16))
+        }
         let home=host.sizeThatFits(in:NSSize(width:Panel.width,height:CGFloat.greatestFiniteMagnitude))
         pop.show(on:button,height:home.height)
+#if SPARKLE_PREVIEW
+        if pop.isVisible { updateDot.isHidden = true }
+#endif
     }
     func windowWillClose(_ notification:Notification){
         expanded=false;reveal=false;m.screen = .home

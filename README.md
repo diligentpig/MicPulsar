@@ -25,11 +25,11 @@ MicPulsar monitors **one receiver** and can display multiple transmitters. It do
 
 ## Get started
 
-[Download the Apple silicon preview](https://github.com/diligentpig/MicPulsar/releases) · [Installation guide](docs/install/README.md)
+[Download the Apple silicon preview](https://github.com/diligentpig/MicPulsar/releases) · [Changelog](CHANGELOG.md) · [Installation guide](docs/install/README.md)
 
 The preview is ad hoc signed and has not been notarized by Apple. It uses a library validation exception for testing Sparkle. macOS may block first launch. Review the source and verify the DMG checksum before installing. If your Mac requires notarized software, use the source build below or wait for a notarized release.
 
-Quit any earlier copy. Open the DMG and drag **MicPulsar.app** into **Applications** in Finder. Eject the DMG and launch the installed app. Open **Settings → About MicPulsar → Check for Updates…** to update in place. Automatic checks and downloads are optional. A downloaded update installs when you quit or choose **Install and Relaunch**.
+Quit any earlier copy. Open the DMG and drag **MicPulsar.app** into **Applications** in Finder. Eject the DMG and launch the installed app. Open **Settings → Software Update → Check for Updates…**. In 1.3.1 and 1.3.2, check under **About MicPulsar** instead. You can enable automatic checks and downloads separately. A downloaded update installs when you quit or choose **Install and Relaunch**.
 
 **Building from source?** Install the Xcode Command Line Tools and run these commands in a macOS desktop session. The default build uses only Apple frameworks. See [Development](docs/Development.md) for the separate Sparkle preview build.
 

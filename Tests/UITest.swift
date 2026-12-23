@@ -150,6 +150,17 @@ private func unit(_ index:Int)->TX {TX(id:1,model:products[index],gauge:3,chargi
             }
         }.padding(24).background(LinearGradient(colors:[Color(red:0.87,green:0.94,blue:0.96),Color(red:0.75,green:0.84,blue:0.89),Color(red:0.83,green:0.86,blue:0.94)],startPoint:.topLeading,endPoint:.bottomTrailing)).environment(\.colorScheme,.light)
         png(view,file+(zh ? "-ZH":"-EN")+".png")
+#if SPARKLE_PREVIEW
+        // The production feed has no newer release during local development.
+        Updates.shared.phase = .available("1.3.4")
+        let reminder = HStack(alignment:.top,spacing:16) {
+            ForEach([0,1], id:\.self) { i in
+                Panel(m:models[i]).background(Color(white:0.98),in:RoundedRectangle(cornerRadius:18))
+            }
+        }.padding(22).background(Color(red:0.83,green:0.88,blue:0.93)).environment(\.colorScheme,.light)
+        png(reminder,file+(zh ? "-ZH":"-EN")+"-Update.png")
+        Updates.shared.phase = .idle
+#endif
         let gallery = HStack(alignment:.top,spacing:16) {
             ForEach([3,2,4],id:\.self) { i in
                 Panel(m:models[i]).background(Color(white:0.98),in:RoundedRectangle(cornerRadius:16))
@@ -226,13 +237,38 @@ private func unit(_ index:Int)->TX {TX(id:1,model:products[index],gauge:3,chargi
     }
     let compact=button.image!.size.width
     let expandedWidth=frame.width+78-compact
+#if SPARKLE_PREVIEW
+    let updates = Updates.shared
+    for selector in ["updater:didFindValidUpdate:", "updater:userDidMakeChoice:forUpdate:state:",
+                     "updater:willDownloadUpdate:withRequest:", "updater:willInstallUpdateOnQuit:immediateInstallationBlock:",
+                     "standardUserDriverWillHandleShowingUpdate:forUpdate:state:"] {
+        precondition(updates.responds(to:NSSelectorFromString(selector)), "Missing Sparkle callback: \(selector)")
+    }
+    precondition(delegate.updateDot.isHidden)
+    updates.phase = .available("1.3.4")
+    step(0.1)
+    let dot = delegate.updateDot
+    print("Badge bounds",button.bounds,dot.frame)
+    precondition(!dot.isHidden && dot.hitTest(.zero) == nil && dot.superview === button)
+    precondition(button.image!.size.width == compact && button.bounds.width == frame.width)
+    if button.bounds.height >= 9 { precondition(button.bounds.contains(dot.frame)) }
+#endif
     click()
     step(0.5)
+#if SPARKLE_PREVIEW
+    precondition(dot.isHidden)
+#endif
     guard let window=delegate.host.view.window,window.isVisible else {print("No visible test window");exit(2)}
     precondition(button.image!.size.width==compact && button.bounds.width==frame.width)
     click()
     step(0.1)
     precondition(!delegate.pop.isVisible)
+#if SPARKLE_PREVIEW
+    precondition(!dot.isHidden)
+    updates.phase = .idle
+    step(0.08)
+    precondition(dot.isHidden)
+#endif
     precondition(button.image!.size.width==compact && button.bounds.width==frame.width)
     click()
     step(0.15)
@@ -283,6 +319,23 @@ private func unit(_ index:Int)->TX {TX(id:1,model:products[index],gauge:3,chargi
     m.screen = .settings
     step(0.12)
     precondition(window.frame.height==ImageRenderer(content:Panel(m:m)).nsImage!.size.height+10)
+#if SPARKLE_PREVIEW
+    let fullHeight = window.frame.height
+    for phase:UpdatePhase in [.available("1.3.4"), .downloading, .ready, .idle] {
+        updates.phase = phase
+        step(0.1)
+        precondition(window.frame.height == fullHeight && dot.isHidden)
+    }
+    let limit=m.panelHeightLimit
+    m.panelHeightLimit=430
+    step(0.3)
+    print("Short screen",window.frame.height)
+    precondition(window.frame.height == 440)
+    m.panelHeightLimit=limit
+    step(0.2)
+    precondition(window.frame.height == fullHeight)
+    print("PASS: Sparkle callbacks, badge handoff, stable update rows and height limit")
+#endif
     m.style=Style(rawValue:Int(CommandLine.arguments.last ?? "") ?? 1) ?? .ring
     m.screen = .icons
     delegate.draw()

@@ -15,4 +15,4 @@ Preview with a local signature. Not notarized by Apple. Requires a Mac with Appl
 
 The preview relaxes library validation for Sparkle testing. If macOS blocks launch, verify the source and checksum and review [Apple’s security guidance](https://support.apple.com/102445). Respect any restrictions on your Mac.
 
-In builds with Sparkle, go to Settings → About MicPulsar to check for updates. Optional automatic downloads can be installed at quit or with Install and Relaunch.
+In the Sparkle preview, open Settings → Software Update. In 1.3.1 and 1.3.2, use Settings → About MicPulsar. You can enable automatic checks, then automatic downloads. Choose Install and Relaunch or let the update install when you quit.

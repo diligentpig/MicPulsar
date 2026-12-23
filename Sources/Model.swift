@@ -43,6 +43,7 @@ final class Monitor: ObservableObject {
     @Published var busy=false
     @Published var backHover=false
     @Published var hoveringIcon=false
+    @Published var panelHeightLimit: CGFloat = .greatestFiniteMagnitude
     @Published var screen: Screen = .home {
         didSet {
             if screen == .home {backHover=false; hoveringIcon=false}

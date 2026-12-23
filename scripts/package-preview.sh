@@ -9,6 +9,23 @@ plist="$app/Contents/Info.plist"
 version=$(plutil -extract CFBundleShortVersionString raw -o - "$plist")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ "$version" == "$(plutil -extract CFBundleVersion raw -o - "$plist")" ]]
+# Only plain bullets from this version belong in Sparkle's HTML description.
+release_notes() {
+    awk -v version="$version" '
+        /^## / { active = ($0 == "## " version); if (active) sections++; next }
+        active && /^- / {
+            sub(/^- /, "")
+            gsub(/&/, "\\&amp;")
+            gsub(/</, "\\&lt;")
+            gsub(/>/, "\\&gt;")
+            print "<li>" $0 "</li>"
+            bullets++
+        }
+        END { if (sections != 1 || !bullets) exit 1 }
+    ' "$1" || { echo "Missing or duplicate release notes for $version in $1" >&2; return 1; }
+}
+english=$(release_notes CHANGELOG.md)
+chinese=$(release_notes CHANGELOG.zh-CN.md)
 [[ "$("$tools/generate_keys" --account "$account" -p)" == "$(plutil -extract SUPublicEDKey raw -o - "$plist")" ]]
 out="build/dist-$version"
 mkdir "$out"
@@ -26,6 +43,10 @@ cat > "$out/appcast.xml" <<EOF
     <sparkle:bundleIdentifier>local.micbar.djiusb</sparkle:bundleIdentifier>
     <item>
       <title>MicPulsar $version</title>
+      <description><![CDATA[
+        <h3>What’s New</h3><ul>$english</ul>
+        <h3>本次更新</h3><ul>$chinese</ul>
+      ]]></description>
       <sparkle:version>$version</sparkle:version>
       <sparkle:shortVersionString>$version</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
