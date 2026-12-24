@@ -25,7 +25,8 @@ struct Detail: View {
     }
     var status:some View {
         HStack(spacing:6){
-            Circle().fill(t.color).frame(width:7,height:7)
+            if t.critical { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+            else { Circle().fill(t.color).frame(width:7,height:7) }
             Text(l.status(t)).font(.system(size:12)).foregroundStyle(.secondary)
         }
     }
@@ -40,21 +41,15 @@ struct Detail: View {
         }
     }
 }
-struct SmallSwitch: ToggleStyle {
-    let l:Labels
-    func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: {
-            HStack {
-                configuration.label
-                Spacer()
-                Capsule().fill(configuration.isOn ? Color.green : Color.secondary.opacity(0.4))
-                  .frame(width:31,height:19)
-                  .overlay(alignment: configuration.isOn ? .trailing:.leading) {
-                      Circle().fill(Color.white).frame(width:15,height:15).padding(2)
-                         .shadow(color:.black.opacity(0.15),radius:1,y:1)
-                  }
-            }.contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityValue(configuration.isOn ? l("开","On"):l("关","Off"))
+struct BatteryValue: View {
+    let tx: TX
+    let l: Labels
+    var body: some View {
+        HStack(spacing: 3) {
+            if tx.critical { Image(systemName: "exclamationmark.triangle.fill") }
+            else if tx.charging { Image(systemName: "bolt.fill") }
+            Text(l.value(tx)).monospacedDigit()
+        }.foregroundStyle(tx.low ? Color.red : (tx.charging ? .blue : .primary))
     }
 }
 
@@ -70,34 +65,43 @@ struct Home: View {
     private var updateHint: String { "" }
 #endif
     var l:Labels {m.l}
-    var sampleCount: Int? = nil
-    var sample: Bool { sampleCount != nil }
-    var units: [TX] {
-        guard let sampleCount else { return m.units }
-        let first = m.example
-        if sampleCount == 1 { return [first] }
-        return [first, TX(id:2, model:first.model, gauge:6, charging:false)]
+    var preview: [TX]? = nil
+    var sample: Bool { preview != nil }
+    var units: [TX] { preview ?? m.units }
+    var single: Bool { units.count == 1 }
+    var panelTitle: String {
+        if single, let tx = units.first { return m.name(tx) }
+        return Set(units.map(\.model)).count == 1 ? (units.first.map(l.model) ?? l.product) : l.product
     }
-    var single:Bool { units.count == 1 }
-    var panelTitle:String { Set(units.map(\.model)).count==1 ? (units.first.map(l.model) ?? l.product):l.product }
     var width:CGFloat {Panel.width}
     func summary(_ t:TX) -> some View {
         VStack(spacing:8) {
             HStack {
                 Product(tx:t,finish:m.finish).frame(width:32,height:32)
                 VStack(alignment:.leading,spacing:2){
-                    Text(single ? l.status(t):"TX\(t.id) · \(l.model(t))").font(.system(size:12,weight:.medium))
+                    Text(single ? l.status(t):"TX\(t.id) · \(m.name(t))").font(.system(size:12,weight:.medium))
+                        .lineLimit(1).truncationMode(.middle)
                     if !single {Text(l.status(t)).font(.caption).foregroundStyle(.secondary)}
                 }
                 Spacer()
-                Text(l.value(t)).monospacedDigit().foregroundStyle(t.low ? Color.red:Color.primary)
+                BatteryValue(tx: t, l: l).layoutPriority(1)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
             }
             Meter(t:t,l:l)
+            if !sample, let date = m.previousReading(for: t) {
+                Text(l.lastReading(date)).font(.caption).foregroundStyle(.secondary)
+            }
         }.padding(10).background(.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder var header:some View {
         HStack(spacing:6) {
-            Text(panelTitle).font(.system(size:14,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.85)
+            Button { if !sample { m.showPage(.devices, single ? units.first : nil) } } label: {
+                HStack(spacing: 4) {
+                    Text(panelTitle).font(.system(size:14,weight:.semibold)).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "info.circle").foregroundStyle(.secondary)
+                }
+            }.buttonStyle(.plain).help(panelTitle + " · " + l("查看设备", "View devices"))
+                .accessibilityIdentifier("panel.devices")
             Spacer()
             Button {if !sample {m.refresh()}} label:{
                 Group {
@@ -105,6 +109,11 @@ struct Home: View {
                     else {Image(systemName:"arrow.clockwise").font(.system(size:13,weight:.medium))}
                 }.frame(width:23,height:22).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(!sample && m.busy).help(l("立即刷新","Refresh now")).accessibilityLabel(l("立即刷新","Refresh now"))
+            Button { if !sample { m.showPage(.history, single ? units.first : nil) } } label: {
+                Image(systemName: "clock.arrow.circlepath").font(.system(size: 14, weight: .medium))
+                    .frame(width: 22, height: 22).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(SettingsPage.history.title(l)).accessibilityLabel(SettingsPage.history.title(l))
+                .accessibilityIdentifier("panel.history")
             Button {if !sample {m.showSettings()}} label:{
                 Image(systemName:"gearshape").font(.system(size:15,weight:.semibold)).frame(width:22,height:22).contentShape(Rectangle())
 #if SPARKLE_PREVIEW
@@ -128,7 +137,10 @@ struct Home: View {
                     Text(m.message).font(.callout).multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
                 }.padding(.vertical,10)
             } else if units.count>1 || m.style == .stack {
-                ForEach(units){t in summary(t)}
+                ForEach(units) { t in
+                    Button { if !sample { m.showPage(.devices, t) } } label: { summary(t) }
+                        .buttonStyle(.plain).help(m.description(for: t))
+                }
                 HStack{Label(l("USB 接收器","USB receiver"),systemImage:"cable.connector");Spacer();Text(l("已连接","Connected"))}.font(.caption).foregroundStyle(.secondary)
             } else if let t=units.first {
                 if m.style == .ring {
@@ -144,19 +156,26 @@ struct Home: View {
                     }
                 } else {Detail(t:t,l:l,finish:m.finish)}
             }
-            if !m.info.isEmpty && !sample && m.info != "login" && m.info != "move" {Text(l.info(m.info)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
-            if !sample && m.needsSettings {
-                Button {m.showNotificationSettings()} label: {
-                    Label(l("打开通知设置","Open Notification Settings"),systemImage:"arrow.up.forward.square")
-                        .font(.system(size:12,weight:.medium))
-                        .frame(maxWidth:.infinity,minHeight:26).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
-                .background(Color.accentColor.opacity(0.09),in:RoundedRectangle(cornerRadius:7))
+            if !sample {
+                if units.isEmpty, let date = m.lastSuccess {
+                    Text(l.lastReading(date)).font(.caption).foregroundStyle(.secondary)
+                } else if single, m.style != .stack, let tx = units.first, let date = m.previousReading(for: tx) {
+                    Text(l.lastReading(date)).font(.caption).foregroundStyle(.secondary)
+                } else if let date = m.lastSuccess, units.contains(where: { $0.pct != nil }) {
+                    TimelineView(.periodic(from: date, by: 61)) { _ in
+                        if Date().timeIntervalSince(date) > 60 {
+                            Text(l.lastReading(date)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
-            Divider()
-            Toggle(isOn:Binding(get:{m.alerts},set:{v in if !sample {m.setAlerts(v)}})){
-                Label(l("低电量提醒","Low battery alerts"),systemImage:"bell")
-            }.toggleStyle(SmallSwitch(l:l))
+            if !sample && (m.needsSettings || m.info == "delivery") {
+                Button { m.showPage(.notifications, nil) } label: {
+                    Label(m.needsSettings ? l("需要允许通知", "Allow notifications") : l.info(m.info),
+                          systemImage: "exclamationmark.circle")
+                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                }.buttonStyle(.link)
+            }
         }.padding(16).frame(width:width).fixedSize(horizontal:false,vertical:true)
     }
 }

@@ -1,5 +1,224 @@
 import SwiftUI
 import UserNotifications
+
+@MainActor private func testBatteryDelivery() {
+    let m = Monitor(presence: { 1 }, read: { [:] })
+    m.previewOnly = true
+    m.setAlert(.low, enabled: true)
+    m.setAlert(.top, enabled: false)
+    m.setThreshold(20)
+    m.applyPermission(.allow, interactive: false)
+    m.state = "ok"
+    let model = "DJI Mic Mini 2"
+    func tx(_ slot: Int, _ gauge: Int, _ charging: Bool, _ sn: String? = nil) -> TX {
+        let identity = sn.flatMap { DeviceIdentity(["serial": $0], family: .mini2) }
+        return TX(id: slot, model: model, gauge: gauge, charging: charging, identity: identity)
+    }
+    for a in 0...7 {
+        for b in 0...7 {
+            for flags in 0...3 {
+                m.units = [tx(1,a,flags&1 != 0), tx(2,b,flags&2 != 0)]
+                let expected = m.units.filter { $0.low }.map { $0.gauge }.max()
+                if let expected { precondition(m.focus?.low == true && m.focus?.gauge == expected) }
+            }
+        }
+    }
+    let sn = "SAMPLE0000000A"
+    let a = tx(1,6,false,sn), moved = tx(2,6,false,sn)
+    let b = tx(1,6,false,"SAMPLE0000000B")
+    precondition(a.identity?.key == moved.identity?.key && a.identity?.key != b.identity?.key)
+    precondition(a.identity?.key != DeviceIdentity(["serial":sn],family:.receiver)?.key)
+    precondition(tx(1,6,false).identity == nil)
+    var callbacks: [(Error?) -> Void] = []
+    m.deliver = { request, done in
+        precondition(!request.identifier.contains(sn) && !request.content.body.contains(sn))
+        callbacks.append(done)
+    }
+    func read(_ units: [TX], state: String = "ok") {
+        m.units = units
+        m.state = state
+        m.checkBattery()
+    }
+    func finish(_ index: Int, fail: Bool = false) {
+        callbacks[index](fail ? NSError(domain: "test", code: 1) : nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    }
+    read([a]); read([a])
+    precondition(callbacks.count == 1)
+    finish(0,fail:true)
+    precondition(m.info == "delivery")
+    read([a]); finish(1)
+    precondition(m.info.isEmpty)
+    read([],state:"timeout")
+    read([tx(1,0,false,sn)]); read([a]); read([moved])
+    precondition(callbacks.count == 2)
+    read([b,moved])
+    precondition(callbacks.count == 3)
+    read([moved])
+    finish(2,fail:true) // callback for disconnected B
+    precondition(m.info.isEmpty)
+    read([b,moved]); finish(3)
+    read([a,tx(2,6,false,"SAMPLE0000000B")])
+    precondition(callbacks.count == 4)
+    read([tx(1,7,true,sn)]); read([a]); finish(4)
+    read([b]); finish(5) // same slot and model, different hardware
+    read([],state:"unlinked"); read([b]); finish(6)
+    precondition(callbacks.count == 7)
+
+    var state = DeliveryState()
+    let now = Date()
+    for _ in 0..<3 {
+        let token = state.observe([a],lowThreshold:20,top:false,authorized:true,now:now)[0].token
+        precondition(state.complete(token,accepted:false,now:now))
+    }
+    precondition(state.observe([a],lowThreshold:20,top:false,authorized:true,now:now).isEmpty)
+    let critical = tx(1,7,false,sn)
+    let retry = state.observe([critical],lowThreshold:20,top:false,authorized:true,now:now)[0].token
+    precondition(state.complete(retry,accepted:false,now:now))
+    precondition(state.observe([critical],lowThreshold:20,top:false,authorized:true,now:now).isEmpty)
+    precondition(state.observe([critical],lowThreshold:20,top:false,authorized:true,now:now.addingTimeInterval(901)).count == 1)
+    print("PASS: 256 focus combinations, identity, slot swaps, reconnects, failed alerts, backoff and stale callbacks")
+}
+
+@MainActor private func testNotificationRules() {
+    let first = "SAMPLE0000000A", second = "SAMPLE0000000B"
+    func mic(_ slot: Int, _ gauge: Int, _ charging: Bool, _ serial: String? = nil) -> TX {
+        TX(id: slot, model: "DJI Mic Mini 2", gauge: gauge, charging: charging,
+           identity: serial.flatMap { DeviceIdentity(["serial": $0], family: .mini2) })
+    }
+    precondition(TX.thresholds == [5, 20, 40])
+    for invalid in [-1, 0, 15, 30, 85] { precondition(TX.restoredThreshold(invalid) == 20) }
+    for level in TX.thresholds {
+        precondition(TX.restoredThreshold(level) == level)
+        for gauge in 0...7 {
+            for charging in [true, false] {
+                var state = DeliveryState()
+                let tx = mic(1, gauge, charging)
+                let notices = state.observe([tx], lowThreshold: level, top: true, authorized: true)
+                let shouldAlert = !charging && (tx.pct ?? 101) <= level
+                precondition(notices.map(\.kind) == (shouldAlert ? [.low] : []))
+            }
+        }
+    }
+
+    var state = DeliveryState()
+    func events(_ units: [TX], threshold: Int? = 20, top: Bool = true) -> [DeliveryState.Batch] {
+        state.observe(units, lowThreshold: threshold, top: top, authorized: true)
+    }
+    let a = mic(1, 2, true, first), b = mic(2, 3, true, second)
+    let fullA = mic(1, 1, true, first), fullB = mic(2, 1, true, second)
+    let lowA = mic(1, 6, false, first), lowB = mic(2, 7, false, second)
+    // A first reading at 100%, a gap, an offline rise, or a new device is not a charge event.
+    precondition(events([fullA]).isEmpty)
+    for gap in [[], [mic(1, 0, true, first)], [mic(1, 2, false, first)],
+                [mic(1, 1, false, first)], [mic(1, 2, true, second)]] {
+        precondition(events([a]).isEmpty && events(gap).isEmpty && events([fullA]).isEmpty)
+    }
+    precondition(events([a]).isEmpty)
+    state.interruptCharging()
+    precondition(events([fullA]).isEmpty)
+    precondition(events([a,b]).isEmpty)
+    let group = events([fullA,fullB])
+    precondition(group.count == 1 && group[0].kind == .top && group[0].units.count == 2)
+    precondition(events([fullA,fullB]).isEmpty)
+    precondition(state.complete(group[0].token, accepted: true))
+    precondition(events([a,b]).isEmpty && events([fullA,fullB]).isEmpty)
+    let low = events([lowA,lowB])
+    precondition(low.count == 1 && low[0].kind == .low && low[0].units.count == 2)
+    precondition(events([lowA,b]).isEmpty)
+    precondition(state.complete(low[0].token, accepted: false))
+    let mixed = events([lowA,fullB])
+    precondition(mixed.map(\.kind) == [.low,.top] && mixed.allSatisfy { $0.units.count == 1 })
+    state.disable(.low)
+    precondition(!state.complete(mixed[0].token, accepted: false))
+    precondition(state.complete(mixed[1].token, accepted: false))
+    let retry = events([lowA,fullB], threshold: nil)
+    precondition(retry.count == 1 && retry[0].kind == .top)
+    precondition(state.complete(retry[0].token, accepted: true))
+    precondition(events([lowA,fullB], threshold: nil).isEmpty)
+    precondition(events([a]).isEmpty)
+    let swapped = events([mic(1, 1, true, second), mic(2, 1, true, first)])
+    precondition(swapped.count == 1 && swapped[0].units.map(\.id) == [2])
+
+    // Simulate a permission change and inspect real notification payloads without sending them.
+    let m = Monitor()
+    m.previewOnly = true
+    m.language = .english
+    m.setAlert(.low, enabled: true)
+    m.setAlert(.top, enabled: true)
+    m.setThreshold(5)
+    m.setThreshold(30)
+    precondition(m.threshold == 5)
+    m.applyPermission(.settings, interactive: false)
+    m.state = "ok"
+    var notes: [UNNotificationContent] = []
+    m.deliver = { request, done in
+        precondition(!request.content.body.contains(first) && !request.content.body.contains(second))
+        notes.append(request.content)
+        done(nil)
+    }
+    m.units = [lowA,lowB]
+    m.rename(lowA, to: "Left")
+    m.rename(lowB, to: "Right")
+    m.checkBattery()
+    precondition(m.needsSettings && notes.isEmpty)
+    m.setThreshold(20)
+    m.applyPermission(.allow, interactive: false)
+    precondition(!m.needsSettings && notes.count == 1)
+    precondition(notes[0].body.contains("TX1 · Left") && notes[0].body.contains("TX2 · Right"))
+    m.setAlert(.low, enabled: false)
+    m.units = [a]; m.checkBattery()
+    m.units = []; m.state = "timeout"; m.checkBattery()
+    m.state = "ok"; m.units = [fullA]; m.checkBattery()
+    precondition(notes.count == 1)
+    m.units = [a]; m.checkBattery()
+    m.language = .chinese
+    m.units = [fullA]; m.checkBattery()
+    precondition(notes.count == 2 && notes[1].title.contains("最高档"))
+    precondition(notes[1].body == "Left · 约 100%")
+    m.setAlert(.top, enabled: false)
+    m.applyPermission(.settings, interactive: false)
+    precondition(!m.needsSettings)
+    print("PASS: 48 threshold cases, charge transitions, gaps, swaps, grouped callbacks, independent toggles and permission recovery")
+}
+
+@MainActor private func testPanelRefresh() {
+    let sn = "SAMPLE0000000A"
+    let rx = ["serial":"SAMPLE0000000R","firmware":"02.03.08.04"]
+    var tx: [String:Any] = ["id":1,"model":"DJI Mic Mini 2","gauge":3,"charging":false,
+                           "serial":sn,"firmware":"02.03.11.00"]
+    let first: [String:Any] = ["state":"ok","tx":[tx],"receiver":rx]
+    tx["gauge"] = 0
+    var responses: [[String:Any]] = [first,["state":"ok","tx":[tx]],["state":"timeout"],
+                                     ["state":"absent"],["state":"unlinked","receiver":rx]]
+    var presence: UInt64 = 12
+    let m = Monitor(presence:{ presence },read:{responses.removeFirst()})
+    func waitForRead() {
+        let deadline = Date().addingTimeInterval(2)
+        while m.busy && Date() < deadline { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
+        precondition(!m.busy)
+    }
+    m.refreshIfStale(); m.refreshIfStale(); waitForRead()
+    let success = m.lastSuccess!
+    precondition(m.receiver?.serial == rx["serial"] && m.receiver?.firmware == rx["firmware"])
+    precondition(m.units.first?.identity?.firmware == "02.03.11.00")
+    m.refreshIfStale(now:success.addingTimeInterval(60))
+    precondition(!m.busy && responses.count == 4)
+    m.refreshIfStale(now:success.addingTimeInterval(61)); waitForRead()
+    precondition(m.previousReading(for:m.units[0]) == success && m.lastSuccess == success)
+    m.refreshIfStale(now:m.lastAttempt!.addingTimeInterval(1))
+    precondition(!m.busy)
+    m.refreshIfStale(now:m.lastAttempt!.addingTimeInterval(6)); waitForRead()
+    precondition(m.state == "timeout" && m.lastSuccess == success && m.lastAttempt! > success)
+    presence = 0
+    m.refreshIfStale(); waitForRead()
+    precondition(m.receiver == nil && m.units.isEmpty && m.lastSuccess == success)
+    presence = 55
+    m.refreshIfStale(); waitForRead()
+    precondition(m.lastSuccess == nil && m.receiver?.serial == rx["serial"] && responses.isEmpty)
+    print("PASS: stale panel, coalesced reads, partial readings, last successful update and USB replacement")
+}
+import UserNotifications
 // Completions arrive on the main queue, so the wake below always overlaps read 1.
 @MainActor private func testWakeRefresh() {
     var responses:[[String:Any]]=[
@@ -25,7 +244,49 @@ import UserNotifications
     print("PASS: same-session wake, stale result discarded, bounded retry and manual refresh")
 }
 
+@MainActor private func testDeviceNames() {
+    precondition(SettingsPage.allCases == [.general, .appearance, .notifications, .history, .devices, .about])
+    let m = Monitor()
+    m.previewOnly = true
+    let session = SettingsSession()
+    let pair = samplePair()
+    m.units = pair
+    session.choose(pair[0])
+    m.rename(pair[0], to: " First ")
+    m.rename(pair[1], to: "First")
+    let swapped = [TX(id: 1, model: pair[1].model, gauge: 6, charging: false, identity: pair[1].identity),
+                   TX(id: 2, model: pair[0].model, gauge: 3, charging: true, identity: pair[0].identity)]
+    m.units = swapped
+    precondition(session.current(in: swapped)?.id == 2)
+    m.rename(swapped[1], to: "Second")
+    precondition(m.name(swapped[0]) == "First" && m.name(pair[0]) == "Second")
+    precondition(m.description(for: swapped[1]).contains("TX2 · Second"))
+    m.units = [swapped[0]]
+    m.rename(pair[0], to: "stale")
+    precondition(m.name(pair[0]) == "Second" && !m.description(for: swapped[0]).contains("TX1"))
+    m.rename(swapped[0], to: "")
+    precondition(m.name(swapped[0]) == pair[1].model)
+    let unknown = unit(1)
+    m.units = [unknown]
+    m.rename(unknown, to: "Incorrect")
+    precondition(m.name(unknown) == unknown.model)
+    for style in Style.allCases {
+        let icon = ImageRenderer(content: Bar(style: style, units: pair)).nsImage!
+        precondition(icon.size.height == 22 && icon.size.width < 130)
+        let alarm = TX(id: 2, model: unknown.model, gauge: 7, charging: false)
+        precondition(alarm.critical && !pair[0].critical)
+        let critical = ImageRenderer(content: Bar(style: style, units: [pair[0],alarm])).nsImage!
+        precondition(critical.size.height == 22 && critical.tiffRepresentation != icon.tiffRepresentation)
+    }
+    print("PASS: six pages, names, reset, identity swap, stale editor, dual styles and 5% warning")
+}
+
 @MainActor func testUI() {
+    do { try testHistory() } catch { fatalError("History tests failed: \(error)") }
+    testDeviceNames()
+    testBatteryDelivery()
+    testNotificationRules()
+    testPanelRefresh()
     testWakeRefresh()
     let m=Monitor()
     m.previewOnly=true
@@ -59,7 +320,8 @@ import UserNotifications
         }
     }
     precondition(Labels(zh:true).product == "麦冲星" && Labels(zh:false).product == "MicPulsar")
-    precondition(Bundle.main.object(forInfoDictionaryKey:"CFBundleName") as? String == "MicPulsar")
+    let isTrial = Bundle.main.bundleIdentifier == "local.micbar.phasetwo"
+    precondition(Bundle.main.object(forInfoDictionaryKey:"CFBundleName") as? String == (isTrial ? "MicPulsar Trial" : "MicPulsar"))
     let art = Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap { NSImage(contentsOf: $0) }
     precondition(art?.representations.contains { $0.pixelsWide == 1024 } == true)
     let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
@@ -73,7 +335,7 @@ import UserNotifications
     precondition(NoticeAccess.route(.denied,requested:false) == .settings)
     precondition(NoticeAccess.route(.denied,requested:true) == .settings)
     precondition(NoticeAccess.route(.authorized,requested:true) == .allow)
-    precondition(NoticeAccess.target.query == "id=local.micbar.djiusb")
+    precondition(NoticeAccess.target.query == (isTrial ? "id=local.micbar.phasetwo" : "id=local.micbar.djiusb"))
     precondition(NSWorkspace.shared.urlForApplication(toOpen:NoticeAccess.target) != nil)
     print("Notification link:",NoticeAccess.target)
     precondition(Monitor.refreshInterval(0) == 120 && Monitor.refreshInterval(999) == 120)
@@ -109,8 +371,8 @@ import UserNotifications
     for style in Style.allCases {
         for unit in [TX(id:1,model:"DJI Mic Mini 2",gauge:1,charging:true),TX(id:1,model:"DJI Mic Mini 2",gauge:7,charging:false),nil] {
             for symbol in Mark.allCases {
-                let natural = ImageRenderer(content: StatusArt(style:style,tx:unit,mark:symbol,minimumWidth:0))
-                let held = ImageRenderer(content: StatusArt(style:style,tx:unit,mark:symbol,minimumWidth:60))
+                let natural = ImageRenderer(content: StatusArt(style:style,units:unit.map { [$0] } ?? [],mark:symbol,minimumWidth:0))
+                let held = ImageRenderer(content: StatusArt(style:style,units:unit.map { [$0] } ?? [],mark:symbol,minimumWidth:60))
                 natural.scale=3; held.scale=3
                 let size=natural.nsImage!.size
                 precondition(size.height==22 && size.width <= 78 && size.width > 10)
@@ -134,7 +396,7 @@ import UserNotifications
             for mark in Mark.allCases {
                 menuCount+=1
                 m.mark=mark
-                let image=ImageRenderer(content:Bar(style:m.style,tx:m.focus,mark:mark)).nsImage!
+                let image=ImageRenderer(content:Bar(style:m.style,units:m.units,mark:mark)).nsImage!
                 precondition(image.size.height<=22 && image.size.width>10)
             }
             precondition(m.focus?.id == (slotCount == 0 ? nil : 1))
@@ -150,7 +412,7 @@ import UserNotifications
         }
     }
     }
-    let sample = Home(m:m, sampleCount:2).units
+    let sample = Home(m:m, preview: samplePair()).units
     precondition(sample.count == 2 && sample[0].pct == 70 && sample[1].pct == 20 && m.units.count == 4)
     m.language = .system
     m.preferred=["zh-CN"]
@@ -158,6 +420,13 @@ import UserNotifications
     m.preferred=["en-US"]
     precondition(!m.l.zh && m.l.alternateName == "麦冲星")
     print("PASS: \(count) battery layouts, \(menuCount) menu images, dual preview, language fallback")
+}
+
+private func samplePair() -> [TX] {
+    [TX(id: 1, model: "DJI Mic Mini 2", gauge: 3, charging: true,
+        identity: DeviceIdentity(["serial": "SAMPLE0000000A", "firmware": "02.03.11.00"], family: .mini2)),
+     TX(id: 2, model: "DJI Mic Mini 2", gauge: 6, charging: false,
+        identity: DeviceIdentity(["serial": "SAMPLE0000000B", "firmware": "02.03.11.00"], family: .mini2))]
 }
 
 private func unit(_ index: Int) -> TX {
@@ -174,10 +443,30 @@ private func unit(_ index: Int) -> TX {
 
 // Render native controls using a real host rather than ImageRenderer placeholders.
 @MainActor func preview(_ file:String) {
-    let m = Monitor()
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let history = BatteryHistory(url: directory.appendingPathComponent("preview.sqlite3"))
+    let m = Monitor(presence: { 0 }, read: { [:] }, history: history)
+    defer { history.finish(); try? FileManager.default.removeItem(at: directory) }
+    history.start()
+    let day = Calendar.current.startOfDay(for: Date())
+    for back in 1...28 where back % 5 != 0 {
+        let start = day.addingTimeInterval(Double(-back * 86400 + 32400))
+        let length = 20 + back * 7 % 16
+        for i in 0...length {
+            let sample = TX(id: 1, model: "DJI Mic Mini 2", gauge: 1 + 5*i/length,
+                            charging: false, identity: samplePair()[0].identity)
+            history.capture([sample], state: "ok", at: start.addingTimeInterval(Double(i*300)),
+                            interval: 300, generation: history.generation)
+        }
+        history.interrupt("unlinked")
+    }
     m.previewOnly = true
     m.style = .ring; m.mark = .wave; m.finish = .graphite
-    m.units = [unit(1)]; m.alerts = true; m.state = "ok"
+    m.units = [unit(1)]; m.state = "ok"
+    m.setAlert(.low, enabled: true)
+    m.setAlert(.top, enabled: false)
+    m.setThreshold(20)
+    m.applyPermission(.allow, interactive: false)
     let session = SettingsSession()
     let window = SettingsWindow(m: m, session: session)
     window.orderFrontRegardless()
@@ -194,11 +483,36 @@ private func unit(_ index: Int) -> TX {
         session.select(.general)
         snapshot(suffix)
         session.select(.appearance)
-        session.dual = false
+        m.units = [unit(1)]
         snapshot(suffix + "-Appearance")
-        session.dual = true
+        m.units = samplePair()
+        m.style = .digits
         window.appearance = NSAppearance(named: .darkAqua)
         snapshot(suffix + "-Dual")
+        m.rename(m.units[0], to: lang == .chinese ? "采访主麦" : "Interview mic")
+        session.select(.devices)
+        snapshot(suffix + "-DevicesDual")
+        m.units = [m.units[0]]
+        window.appearance = NSAppearance(named: .aqua)
+        snapshot(suffix + "-Devices")
+        session.select(.notifications)
+        snapshot(suffix + "-Notifications")
+        m.units = samplePair()
+        m.setAlert(.top, enabled: true)
+        m.setThreshold(40)
+        window.appearance = NSAppearance(named: .darkAqua)
+        snapshot(suffix + "-NotificationsDual")
+        m.setAlert(.top, enabled: false)
+        m.setThreshold(20)
+        m.units = [m.units[0]]
+        window.appearance = NSAppearance(named: .aqua)
+        session.select(.history)
+        snapshot(suffix + "-History")
+        window.setContentSize(NSSize(width: 690, height: 490))
+        snapshot(suffix + "-HistoryNarrow")
+        window.setContentSize(SettingsWindow.initialSize)
+        m.style = .ring
+        m.units = [unit(1)]
         window.appearance = NSAppearance(named: .aqua)
         session.select(.about)
         snapshot(suffix + "-About")
@@ -342,6 +656,7 @@ private func unit(_ index: Int) -> TX {
     step(0.2)
     precondition(window.frame.height==310)
     m.units=[unit(1)]
+    delegate.draw()
     step(0.15)
     precondition(button.image!.size.width == compact)
     m.showSettings()
@@ -350,6 +665,12 @@ private func unit(_ index: Int) -> TX {
     let session = delegate.settingsSession
     precondition(settings.isVisible && !delegate.pop.isVisible && session.page == .general)
     precondition(settings.frame.size == SettingsWindow.initialSize)
+    precondition(settings.firstResponder === settings, "Settings selected an initial button")
+    settings.selectNextKeyView(nil)
+    step(0.1)
+    precondition(settings.firstResponder !== settings, "Keyboard navigation did not reach settings")
+    settings.clearButtonFocus()
+    print("PASS: initial window focus, keyboard navigation and pointer focus reset")
     let settingsFrame = settings.frame
     for page in SettingsPage.allCases {
         session.select(page)
@@ -375,13 +696,12 @@ private func unit(_ index: Int) -> TX {
         for finish in Finish.allCases {
             m.mark = mark
             m.finish = finish
-            session.dual.toggle()
             delegate.draw()
             step(0.025)
             precondition(button.image!.size.width == ringWidth && m.units.count == 1)
         }
     }
-    print("PASS: general, appearance, about, zoom, compact width after burst and isolated dual preview")
+    print("PASS: settings, zoom, compact width after burst and live preview")
 #if SPARKLE_PREVIEW
     for phase: UpdatePhase in [.available("1.3.4"), .downloading, .ready, .idle] {
         updates.phase = phase
@@ -415,7 +735,8 @@ private func unit(_ index: Int) -> TX {
     click()
     step(0.15)
     precondition(delegate.pop.isVisible && button.image!.size.width == ringWidth)
+    precondition(delegate.pop.firstResponder === delegate.pop, "Panel selected an initial button")
     delegate.pop.cancelOperation(nil)
     precondition(!delegate.pop.isVisible)
-    print("PASS: single settings window, two sizes × two languages × three tabs, close, reopen, Escape and arrow")
+    print("PASS: single settings window, two sizes × two languages × six tabs, close, reopen, Escape and arrow")
 }

@@ -1,5 +1,19 @@
 import AppKit
 
+extension NSWindow {
+    // Give the window itself initial focus. AppKit still owns the key-view
+    // loop, including Tab, Shift-Tab and text field editing.
+    @MainActor func presentWithoutSelectingButton() {
+        let keyboard = NSApp.currentEvent?.type == .keyDown
+        makeKeyAndOrderFront(nil)
+        if !keyboard { clearButtonFocus() }
+    }
+
+    @MainActor func clearButtonFocus() {
+        if !(firstResponder is NSTextView) { makeFirstResponder(nil) }
+    }
+}
+
 // NSPopover moves the whole window to center its arrow. Keep the panel's top
 // edge fixed and cut the arrow into the material at the button's live midpoint.
 @MainActor final class MenuPanel:NSPanel {
@@ -27,6 +41,10 @@ import AppKit
         material.addSubview(body)
     }
     override var canBecomeKey:Bool {true}
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown { clearButtonFocus() }
+        super.sendEvent(event)
+    }
     override func cancelOperation(_ sender:Any?) {close()}
 
     private var buttonRect:NSRect? {
@@ -47,7 +65,7 @@ import AppKit
         center.addObserver(self,selector:#selector(updateArrow),name:NSView.frameDidChangeNotification,object:button)
         center.addObserver(self,selector:#selector(updateArrow),name:NSWindow.didMoveNotification,object:window)
         center.addObserver(self,selector:#selector(updateArrow),name:NSWindow.didResizeNotification,object:window)
-        makeKeyAndOrderFront(nil)
+        presentWithoutSelectingButton()
     }
     func resizeContent(height:CGFloat){
         guard isVisible else{return}

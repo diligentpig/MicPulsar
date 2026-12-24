@@ -10,10 +10,19 @@ enum Style: Int, CaseIterable {
 }
 struct TX: Identifiable {
     let id: Int, model: String, gauge: Int, charging: Bool
-    var pct: Int? { (1...7).contains(gauge) ? [0,100,85,70,55,40,20,5][gauge] : nil }
-    var low: Bool { gauge >= 6 && !charging }
+    var identity: DeviceIdentity? = nil
+    // The USB gauge is a level index, not a percentage.
+    static let levels = [100, 85, 70, 55, 40, 20, 5]
+    static let thresholds = Array(levels.suffix(3).reversed())
+    static func restoredThreshold(_ stored: Int) -> Int {
+        thresholds.contains(stored) ? stored : 20
+    }
+    var pct: Int? { (1...Self.levels.count).contains(gauge) ? Self.levels[gauge - 1] : nil }
+    // Icon colors and the critical warning are independent of alert preferences.
+    var low: Bool { !charging && (pct ?? 101) <= 20 }
+    var critical: Bool { !charging && pct == 5 }
     var bars: Int { pct == nil ? 0 : 8 - gauge }
-    var color: Color { pct == nil ? .secondary : (low ? .red : .green) }
+    var color: Color { pct == nil ? .secondary : (charging ? .blue : (low ? .red : .green)) }
     var third: Bool { model.lowercased().hasPrefix("dji mic 3") }
     var mini: Bool { ["DJI Mic Mini","DJI Mic Mini 2","DJI Mic Mini 2S"].contains(model) }
 }
@@ -149,47 +158,117 @@ struct Product: View {
          .accessibilityHidden(true)
     }
 }
+// All three layouts use the same glyph, flags and gauge in the menu and the preview.
 struct Bar: View {
-    let style: Style, tx: TX?
+    let style: Style
+    let units: [TX]
     var mark: Mark = .wave
+    private var multiple: Bool { units.count > 1 }
+    private var first: TX? { units.first }
+    private var colored: Bool { multiple || first?.low == true }
+    private func tint(_ tx: TX) -> Color { colored ? tx.color : .primary }
+
+    @ViewBuilder private func flag(_ tx: TX, size: CGFloat = 10) -> some View {
+        if tx.charging {
+            Image(systemName: "bolt.fill").font(.system(size: size, weight: .bold))
+        } else if tx.critical {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: size, weight: .bold))
+        }
+    }
+
+    private func ring(_ tx: TX?) -> some View {
+        ZStack {
+            Circle().stroke(lineWidth: 2).opacity(0.23)
+            Circle().trim(from: 0, to: CGFloat(tx?.pct ?? 0) / 100)
+                .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90))
+            if multiple, let tx, tx.critical || tx.charging {
+                flag(tx, size: 11)
+            } else if multiple && tx?.pct == nil {
+                Text("?").font(.system(size: 11, weight: .bold))
+            } else {
+                Glyph(third: tx?.third ?? false, small: true, mark: mark)
+            }
+        }.frame(width: 19, height: 19).padding(1)
+    }
+
+    private func strip(_ tx: TX?) -> some View {
+        HStack(spacing: 1.5) {
+            ForEach(0..<7, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 0.6).frame(width: 2.6, height: 5)
+                    .opacity(i < (tx?.bars ?? 0) ? 1 : 0.21)
+            }
+        }
+    }
+
+    private var digits: some View {
+        HStack(spacing: 3) {
+            ForEach(units) { tx in
+                if tx.id != first?.id { Text("/").opacity(0.52) }
+                HStack(spacing: 1) {
+                    flag(tx)
+                    Text(tx.pct.map { "\($0)%" } ?? "?")
+                }.foregroundStyle(tint(tx))
+            }
+            if units.isEmpty { Text("—") }
+        }.font(.system(size: 13, weight: .semibold)).monospacedDigit()
+    }
+
+    private func stacked(_ pair: ArraySlice<TX>) -> some View {
+        VStack(spacing: 1) {
+            ForEach(pair) { tx in
+                HStack(spacing: 2) {
+                    ZStack {
+                        if tx.pct == nil { Text("?").font(.system(size: 9, weight: .bold)) }
+                        else { flag(tx, size: 8) }
+                    }.frame(width: 10, height: 9)
+                    strip(tx)
+                }.foregroundStyle(tint(tx))
+            }
+        }
+    }
+
     var body: some View {
-        let fraction = CGFloat(tx?.pct ?? 0)/100
-        HStack(spacing:3) {
+        HStack(spacing: 3) {
             switch style {
             case .digits:
-                Glyph(third:tx?.third ?? false,mark:mark)
-                Text(tx?.pct.map{"\($0)%"} ?? (tx == nil ? "—":"?")).font(.system(size:13,weight:.medium)).monospacedDigit()
+                Glyph(third: first?.third ?? false, mark: mark)
+                digits
             case .ring:
-                ZStack {
-                    Circle().stroke(lineWidth:2).opacity(0.23)
-                    Circle().trim(from:0,to:fraction).stroke(style:StrokeStyle(lineWidth:2,lineCap:.round)).rotationEffect(.degrees(-90))
-                    Glyph(third:tx?.third ?? false,small:true,mark:mark)
-                }.frame(width:19,height:19).padding(1)
+                if multiple {
+                    ForEach(units) { tx in ring(tx).foregroundStyle(tint(tx)) }
+                } else { ring(first) }
             case .stack:
-                Glyph(third:tx?.third ?? false,mark:mark)
-                VStack(spacing:1) {
-                    Text("MIC").font(.system(size:9,weight:.bold)).tracking(0.5)
-                    HStack(spacing:1.5) {
-                        ForEach(0..<7,id:\.self){i in RoundedRectangle(cornerRadius:0.6).frame(width:2.6,height:5).opacity(i < (tx?.bars ?? 0) ? 1:0.21)}
+                Glyph(third: first?.third ?? false, mark: mark)
+                if multiple {
+                    stacked(units.prefix(2))
+                    if units.count > 2 { stacked(units.dropFirst(2)) }
+                } else {
+                    VStack(spacing: 1) {
+                        Text("MIC").font(.system(size: 9, weight: .bold)).tracking(0.5)
+                        strip(first)
                     }
                 }
             }
-            if tx?.charging == true {Image(systemName:"bolt.fill").font(.system(size:10))}
-            else if tx == nil && style != .digits {Text("–").font(.system(size:11))}
-            else if tx != nil && tx?.pct == nil && style != .digits {Text("?").font(.system(size:11))}
-        }.frame(height:22).padding(.horizontal,1).fixedSize()
+            if !multiple && style != .digits {
+                if let tx = first {
+                    if tx.charging || tx.critical { flag(tx) }
+                    else if tx.pct == nil { Text("?").font(.system(size: 11)) }
+                } else { Text("–").font(.system(size: 11)) }
+            }
+        }.foregroundStyle(!multiple && first?.low == true ? Color.red : .primary)
+            .frame(height: 22).padding(.horizontal, 1).fixedSize()
     }
 }
 
 // Retain the widest image only during a burst of style changes.
 struct StatusArt: View {
-    let style:Style, tx:TX?, mark:Mark, minimumWidth:CGFloat
+    let style: Style, units: [TX], mark: Mark, minimumWidth: CGFloat
     var body: some View {
-        Bar(style:style,tx:tx,mark:mark)
-            .foregroundStyle(tx?.low == true ? Color(red:0.99,green:0.23,blue:0.19):Color.black)
-            .frame(minWidth:minimumWidth,alignment:.center)
+        Bar(style: style, units: units, mark: mark)
+            .frame(minWidth: minimumWidth, alignment: .center)
     }
 }
+
 struct PulsarGlyph: View {
     var body: some View {
         let c = CGPoint(x: 9,y:6.85)

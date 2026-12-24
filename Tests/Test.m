@@ -23,15 +23,15 @@ int main(){@autoreleasepool{
             NSMutableDictionary *models=[NSMutableDictionary dictionary];
             NSMutableArray *out=[NSMutableArray array];
             NSMutableData *s=[NSMutableData dataWithBytes:"xx" length:2];[s appendBytes:d.bytes length:a];
-            ingest(s,models,out);assert(!out.count);[s appendBytes:(const uint8_t*)d.bytes+a length:d.length-a];
-            ingest(s,models,out);assert(out.count==1);
-            NSArray *v=pack(out.lastObject,models)[@"tx"];assert(v.count==__builtin_popcount(mask));
+            ingest(s,models,out,nil);assert(!out.count);[s appendBytes:(const uint8_t*)d.bytes+a length:d.length-a];
+            ingest(s,models,out,nil);assert(out.count==1);
+            NSArray *v=pack(out.lastObject,models,nil)[@"tx"];assert(v.count==__builtin_popcount(mask));
             for(NSDictionary *t in v){
                 assert([t[@"gauge"] intValue]==g);assert([t[@"charging"] boolValue]==([t[@"id"] intValue]==2));
             }
         }
         p[33]^=1;
-        NSMutableArray *out=[NSMutableArray array];ingest(d,[NSMutableDictionary dictionary],out);assert(!out.count);
+        NSMutableArray *out=[NSMutableArray array];ingest(d,[NSMutableDictionary dictionary],out,nil);assert(!out.count);
     }
     // The slots on a shared receiver can report different charge levels and flags.
     for(int g=0;g<8;g++)for(int h=0;h<8;h++)for(int c=0;c<4;c++) {
@@ -45,9 +45,9 @@ int main(){@autoreleasepool{
         finish(d);
         NSMutableArray *frames=[NSMutableArray array];
         NSMutableDictionary *models=[@{@1:@"DJI Mic Mini 2", @2:@"DJI Mic Mini 2"} mutableCopy];
-        ingest(d,models,frames);
+        ingest(d,models,frames,nil);
         assert(frames.count==1);
-        NSArray *v=pack(frames.lastObject,models)[@"tx"];
+        NSArray *v=pack(frames.lastObject,models,nil)[@"tx"];
         assert(v.count==2);
         for(int i=0;i<2;i++) {
             assert([v[i][@"id"] intValue]==i+1);
@@ -59,7 +59,7 @@ int main(){@autoreleasepool{
     for(NSString *name in @[@"DJI Mic Mini",@"DJI Mic Mini 2",@"DJI Mic Mini 2S",@"DJI Mic 3"]){
         int n=(int)name.length;NSMutableData *d=packet(1,16+24+6+n);
         uint8_t *p=d.mutableBytes;p[19]=18;p[38]=6;p[39]=1;p[43]=n;memcpy(p+44,name.UTF8String,n);finish(d);
-        NSMutableDictionary *models=[NSMutableDictionary dictionary];ingest(d,models,[NSMutableArray array]);assert([models[@1] isEqual:name]);
+        NSMutableDictionary *models=[NSMutableDictionary dictionary];ingest(d,models,[NSMutableArray array],nil);assert([models[@1] isEqual:name]);
     }
     assert([modelName(@"DJI MIC MINI 2s TX") isEqual:@"DJI Mic Mini 2S"]);
     assert([modelName(@"DJI Mic Mini 1") isEqual:@"DJI Mic Mini"]);
@@ -81,16 +81,60 @@ int main(){@autoreleasepool{
     NSMutableDictionary *models=[NSMutableDictionary dictionary];
     NSMutableArray *results=[NSMutableArray array];
     NSMutableData *stream=[NSMutableData dataWithBytes:b length:len-2];
-    ingest(stream,models,results);assert(models.count==0);
-    [stream appendBytes:b+len-2 length:2];ingest(stream,models,results);
+    ingest(stream,models,results,nil);assert(models.count==0);
+    [stream appendBytes:b+len-2 length:2];ingest(stream,models,results,nil);
     assert(models.count==3 && !models[@0]);
-    NSDictionary *kit=pack(@{@1:@4,@2:@8,@4:@24},models);
+    NSDictionary *kit=pack(@{@1:@4,@2:@8,@4:@24},models,nil);
     for(int j=0;j<3;j++)assert([kit[@"tx"][j][@"model"] isEqual:nameList[j+1]]);
-    NSDictionary *missing=pack(@{@8:@24},models);
+    NSDictionary *missing=pack(@{@8:@24},models,nil);
     assert([missing[@"tx"][0][@"model"] containsString:@"未知"]);
+    NSMutableDictionary *idsBySlot=[NSMutableDictionary dictionary];
+    k=14;
+    for(int j=0;j<4;j++){
+        b[k+6]=0; b[k+7]=11; b[k+8]=3; b[k+9]=2;
+        memcpy(b+k+10,"SAMPLE00000000",14);
+        b[k+23]='A'+j;
+        k+=24+6+(int)[nameList[j] length];
+    }
+    finish(mixed);
+    ingest([mixed mutableCopy],models,results,idsBySlot);
+    assert(idsBySlot.count==4);
+    assert([idsBySlot[@1][@"serial"] isEqual:@"SAMPLE0000000B"]);
+    assert([idsBySlot[@1][@"firmware"] isEqual:@"02.03.11.00"]);
+    NSDictionary *cells=@{@1:@4,@2:@8,@4:@24};
+    NSDictionary *public=pack(cells,models,nil);
+    assert(!public[@"receiver"] && !public[@"tx"][2][@"serial"] && !public[@"tx"][2][@"firmware"]);
+    NSDictionary *detailed=pack(cells,models,idsBySlot);
+    assert([detailed[@"receiver"][@"serial"] isEqual:@"SAMPLE0000000A"]);
+    assert([detailed[@"tx"][2][@"serial"] isEqual:@"SAMPLE0000000D"]);
+    assert(!detailed[@"tx"][0][@"serial"] && !detailed[@"tx"][1][@"serial"]);
+    assert(!pack(@{@4:@24},models,idsBySlot)[@"tx"][0][@"serial"]);
+    assert([pack(@{},models,idsBySlot)[@"receiver"] isEqual:idsBySlot[@0]]);
+    NSMutableData *empty=packet(3,54);
+    finish(empty);
+    ingest(empty,models,[NSMutableArray array],idsBySlot);
+    assert(!models.count && idsBySlot.count==1 && idsBySlot[@0]);
+    ingest([mixed mutableCopy],models,results,idsBySlot);
+    assert(models.count==3 && idsBySlot.count==4);
+    // Corrupt or truncated identity data must not carry over previous metadata.
+    b[19]=255;
+    finish(mixed);
+    ingest([mixed mutableCopy],models,results,idsBySlot);
+    assert(!idsBySlot.count && !models.count);
+    b[19]=18;
+    memset(b+24,'0',14);
+    finish(mixed);
+    ingest([mixed mutableCopy],models,results,idsBySlot);
+    assert(!idsBySlot[@0] && idsBySlot.count==3);
+    memcpy(b+24,"SAMPLE0000000A",14);
+    b[14+23]='B';
+    finish(mixed);
+    ingest([mixed mutableCopy],models,results,idsBySlot);
+    assert(idsBySlot.count==0);
+    puts("PASS: separate RX/TX identity, firmware, private CLI, collision rejection");
     NSMutableData *old=packet(0,70);uint8_t *p=old.mutableBytes;p[11]=0;
     int start=crc(p,68,0,0x8408);
     for(unsigned a=0;a<65536;a++){p[68]=a;p[69]=a>>8;if(crc(p+68,2,start,0x8408)==0xbb01)break;}
-    assert(ingest(old,models,results));assert(!results.count);
+    assert(ingest(old,models,results,nil));assert(!results.count);
     puts("PASS: 128 combinations, split frames, CRC, 3 Minis, Mic 3, mixed kit, unknown and legacy.");
 }}

@@ -53,12 +53,19 @@ struct Labels {
         t.pct.map { self("约 \($0)%","≈\($0)%") } ?? self("电量未知","Unknown")
     }
     func tip(_ t:TX) -> String { "TX\(t.id) · \(model(t)) · \(value(t)) · \(status(t))" }
+    func lastReading(_ date: Date) -> String {
+        let local = date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated,
+                                   time: .shortened)
+        return self("上次成功读取电量：\(local)", "Last battery reading: \(local)")
+    }
     func info(_ code:String) -> String {
         switch code {
         case "move":return self("请将应用移到「应用程序」后再试，或在系统设置里管理登录项。","Move MicPulsar to Applications or check Login Items in System Settings.")
         case "login":return self("请在系统设置的登录项中允许 MicPulsar。","Allow MicPulsar in System Settings → Login Items.")
-        case "notify":return self("请打开「系统设置 → 通知 → MicPulsar」。","Go to System Settings → Notifications → MicPulsar.")
-        case "delivery":return self("无法发送提醒，请检查通知权限。","Couldn’t send the alert. Check notification permissions.")
+        case "notify":
+            let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "MicPulsar"
+            return self("请打开「系统设置 → 通知 → \(app)」。","Go to System Settings → Notifications → \(app).")
+        case "delivery":return self("电量提醒发送失败。若仍符合提醒条件，应用会重试。","Battery alert failed. The app will retry if the reading still qualifies.")
         default:return ""
         }
     }

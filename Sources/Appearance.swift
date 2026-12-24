@@ -2,7 +2,7 @@ import SwiftUI
 
 struct AppearanceSettings: View {
     @ObservedObject var m: Monitor
-    @ObservedObject var session: SettingsSession
+    private var previewUnits: [TX] { m.units.isEmpty ? [m.example] : m.units }
     let wide: Bool
     @Environment(\.colorScheme) private var scheme
     private var l: Labels { m.l }
@@ -37,7 +37,9 @@ struct AppearanceSettings: View {
                     let selected = style == m.style
                     choice(l.style(style), active: selected, height: 47, action: { m.style = style }) {
                         HStack(spacing: 13) {
-                            Bar(style: style, tx: m.example, mark: m.mark).frame(width: 69)
+                            Bar(style: style, units: previewUnits, mark: m.mark)
+                                .scaleEffect(previewUnits.count > 2 ? 0.62 : 1)
+                                .frame(width: previewUnits.count > 1 ? 114 : 69)
                             Text(l.style(style)).foregroundStyle(selected ? Color(nsColor: .systemBlue) : Color.primary)
                                 .fontWeight(selected ? .semibold : .regular)
                             Spacer()
@@ -82,14 +84,14 @@ struct AppearanceSettings: View {
             HStack {
                 Text(l("实时预览", "Live preview")).font(.headline)
                 Spacer()
-                Text(l("模拟电量", "Sample data")).font(.callout).foregroundStyle(.secondary)
+                Text(m.units.isEmpty ? l("模拟电量", "Sample data") : l("当前电量", "Live readings"))
+                    .font(.callout).foregroundStyle(.secondary)
             }
             VStack(spacing: 0) {
                 HStack(spacing: 15) {
                     Image(systemName: "battery.75percent").font(.system(size: 16))
                         .frame(maxWidth: .infinity, alignment: .trailing)
-                    Bar(style: m.style, tx: sample, mark: m.mark)
-                        .foregroundStyle(sample.low ? Color.red : .primary)
+                    Bar(style: m.style, units: previewUnits, mark: m.mark)
                         .padding(.horizontal, 8).padding(.vertical, 2)
                         .background(.primary.opacity(0.11), in: RoundedRectangle(cornerRadius: 6))
                     HStack(spacing: 14) {
@@ -97,7 +99,7 @@ struct AppearanceSettings: View {
                         Text("11:06").fontWeight(.medium)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 35).background(.regularMaterial)
-                Home(m: m, sampleCount: session.dual ? 2 : 1)
+                Home(m: m, preview: previewUnits)
                     .background(scheme == .dark ? Color(white: 0.15) : Color(white: 0.985),
                                 in: RoundedRectangle(cornerRadius: 18))
                     .overlay(alignment: .top) {
@@ -107,30 +109,21 @@ struct AppearanceSettings: View {
                     }
                     .shadow(color: .black.opacity(0.12), radius: 9, y: 5)
                     .scaleEffect(0.85, anchor: .top)
-                    .frame(width: 300, height: 277, alignment: .top).padding(.top, 12)
+                    .frame(width: 300, height: previewUnits.count > 2 ? 370 : 249, alignment: .top).padding(.top, 12)
                     .allowsHitTesting(false).accessibilityHidden(true)
                 Spacer(minLength: 12)
-                HStack(spacing: 4) {
-                    ForEach([false,true], id: \.self) { dual in
-                        Button { session.dual = dual } label: {
-                            Text(dual ? l("双麦", "Dual") : l("单麦", "Single"))
-                                .font(.system(size: 12, weight: .medium))
-                                .padding(.horizontal, 14).frame(height: 27)
-                                .foregroundStyle(session.dual == dual ? Color.white : .primary)
-                                .background(session.dual == dual ? Color(nsColor: .systemBlue) : .clear, in: Capsule())
-                                .contentShape(Capsule())
-                        }.buttonStyle(.plain).accessibilityAddTraits(session.dual == dual ? .isSelected : [])
-                    }
-                }.padding(4).background(.regularMaterial, in: Capsule()).padding(.bottom, 17)
+                if previewUnits.count > 1 {
+                    Text(m.style == .stack
+                         ? l("每列从上到下按发射器编号排列。", "Transmitters are ordered top to bottom in each column.")
+                         : l("从左到右按发射器编号排列。", "Transmitters are ordered from left to right."))
+                        .font(.caption).padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.regularMaterial, in: Capsule()).padding(.bottom, 17)
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: 420)
+            .frame(maxWidth: .infinity, minHeight: 388)
             .background { PreviewWallpaper().brightness(scheme == .dark ? -0.34 : 0) }
             .clipShape(RoundedRectangle(cornerRadius: 15))
         }
-    }
-
-    private var sample: TX {
-        session.dual ? TX(id: 2, model: m.example.model, gauge: 6, charging: false) : m.example
     }
 
     var body: some View {

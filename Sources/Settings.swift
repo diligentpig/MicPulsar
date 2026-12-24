@@ -1,12 +1,15 @@
 import SwiftUI
 
 enum SettingsPage: CaseIterable {
-    case general, appearance, about
+    case general, appearance, notifications, history, devices, about
 
     func title(_ l: Labels) -> String {
         switch self {
         case .general: return l("通用", "General")
         case .appearance: return l("外观", "Appearance")
+        case .notifications: return l("通知", "Notifications")
+        case .history: return l("电量历史", "Battery History")
+        case .devices: return l("设备", "Devices")
         case .about: return l("关于", "About")
         }
     }
@@ -15,6 +18,9 @@ enum SettingsPage: CaseIterable {
         switch self {
         case .general: return "gearshape"
         case .appearance: return "macwindow"
+        case .notifications: return "bell.fill"
+        case .history: return "chart.xyaxis.line"
+        case .devices: return "mic.fill"
         case .about: return "info.circle"
         }
     }
@@ -23,6 +29,9 @@ enum SettingsPage: CaseIterable {
         switch self {
         case .general: return .gray
         case .appearance: return .blue
+        case .notifications: return .red
+        case .history: return .green
+        case .devices: return .indigo
         case .about: return .purple
         }
     }
@@ -30,7 +39,16 @@ enum SettingsPage: CaseIterable {
 
 final class SettingsSession: ObservableObject {
     @Published var page: SettingsPage = .general
-    @Published var dual = false
+    @Published private var selectedKey: String?
+    @Published private var selectedSlot: Int?
+    func choose(_ tx: TX) {
+        selectedKey = tx.identity?.key
+        selectedSlot = tx.id
+    }
+    func current(in units: [TX]) -> TX? {
+        if let key = selectedKey { return units.first { $0.identity?.key == key } ?? units.first }
+        return units.first { $0.id == selectedSlot } ?? units.first
+    }
     @Published var zoom = false
     @Published var hoveringIcon = false
     @Published var showBadge = false
@@ -69,6 +87,11 @@ final class SettingsSession: ObservableObject {
         else { performClose(sender) }
     }
 
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown { clearButtonFocus() }
+        super.sendEvent(event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            event.charactersIgnoringModifiers == "w" {
@@ -97,6 +120,7 @@ struct SettingsView: View {
                     .background((selected ? Color.white.opacity(0.21) : tab.tint).gradient,
                                 in: RoundedRectangle(cornerRadius: 6))
                 Text(tab.title(l)).font(.system(size: 14, weight: selected ? .medium : .regular))
+                    .lineLimit(1).minimumScaleFactor(0.88)
                 Spacer()
                 if badge { Circle().fill(Color(nsColor: .systemBlue)).frame(width: 7, height: 7) }
             }
@@ -119,7 +143,7 @@ struct SettingsView: View {
                     Text(l.product).font(.system(size: 16, weight: .semibold))
                     Text(l.alternateName).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
-            }.padding(.bottom, 18)
+            }.padding(.bottom, 12)
             ForEach(SettingsPage.allCases, id: \.self) { sidebarItem($0) }
             Spacer()
             Divider().padding(.horizontal, 7)
@@ -130,7 +154,7 @@ struct SettingsView: View {
             }.buttonStyle(.plain).foregroundStyle(.secondary)
                 .accessibilityIdentifier("settings.quit")
         }
-        .padding(.top, 51).padding(.bottom, 12).padding(.horizontal, 12).frame(width: 184)
+        .padding(.top, 47).padding(.bottom, 12).padding(.horizontal, 12).frame(width: 184)
         .background(LinearGradient(colors: dark ? [Color(white: 0.18), Color(red: 0.11, green: 0.15, blue: 0.24)]
             : [Color(red: 0.88, green: 0.94, blue: 0.98), Color(red: 0.79, green: 0.87, blue: 0.99)],
             startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -145,20 +169,27 @@ struct SettingsView: View {
                     .padding(.horizontal, 27).frame(height: 60)
                     .accessibilityAddTraits(.isHeader)
                 GeometryReader { available in
-                    ScrollView {
-                        Group {
-                            switch session.page {
-                            case .general: GeneralSettings(m: m, compact: available.size.height < 500)
-                            case .appearance: AppearanceSettings(m: m, session: session, wide: available.size.width >= 720)
-                            case .about: AboutSettings(l: l, zoom: $session.zoom, hover: $session.hoveringIcon)
+                    if session.page == .history {
+                        HistorySettings(m: m, session: session)
+                    } else {
+                        ScrollView {
+                            Group {
+                                switch session.page {
+                                case .general: GeneralSettings(m: m, compact: available.size.height < 500)
+                                case .appearance: AppearanceSettings(m: m, wide: available.size.width >= 720)
+                                case .notifications: NotificationSettings(m: m)
+                                case .history: EmptyView()
+                                case .devices: DeviceSettings(m: m, session: session)
+                                case .about: AboutSettings(l: l, zoom: $session.zoom, hover: $session.hoveringIcon)
+                                }
                             }
+                            .frame(maxWidth: 830)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 26).padding(.bottom, 16)
                         }
-                        .frame(maxWidth: 830)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 26).padding(.bottom, 16)
+                        .scrollBounceBehavior(.basedOnSize)
+                        .id(session.page)
                     }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .id(session.page)
                 }
             }
         }
@@ -275,25 +306,10 @@ private struct GeneralSettings: View {
                         $0 == 30 ? l("30 秒", "30 sec") : l("\($0 / 60) 分钟", "\($0 / 60) min")
                     }
                 }
-                Divider()
-                SettingsRow(compact: compact) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(l("低电量提醒", "Low battery alerts"))
-                        Text(l("发射器未充电且电量约为 20% 或更低时提醒一次。",
-                               "Alert once per transmitter at about 20% or below when not charging."))
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if m.needsSettings {
-                            Button { m.showNotificationSettings() } label: {
-                                Label(l("打开通知设置", "Open Notification Settings"), systemImage: "arrow.up.forward.square")
-                            }.buttonStyle(.link)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    Toggle(l("低电量提醒", "Low battery alerts"),
-                           isOn: Binding(get: { m.alerts }, set: m.setAlerts)).labelsHidden()
-                }
             }
+            Text(l("打开面板时，如果电量数据已超过 60 秒，会自动刷新。",
+                   "Opening the panel refreshes battery readings older than 60 seconds."))
+                .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             SettingsGroup(title: l("启动与显示", "Startup and display"), compact: compact) {
                 SettingsRow(compact: compact) {
                     SettingsSwitch(l("登录时启动", "Open at login"), isOn: Binding(get: { m.login }, set: m.setLogin))
@@ -319,7 +335,7 @@ private struct GeneralSettings: View {
 #if SPARKLE_PREVIEW
             UpdateControls(l: l, compact: compact)
 #endif
-            if !m.info.isEmpty {
+            if ["login", "move"].contains(m.info) {
                 Text(l.info(m.info)).foregroundStyle(.secondary).font(.callout)
             }
         }
@@ -368,7 +384,12 @@ private struct AboutSettings: View {
                         }
                     }
                 }.padding(.vertical, 16)
-            }.frame(maxWidth: 510).padding(.top, 22)
+            }.frame(maxWidth: 510).padding(.top, 16)
+            Label(l("应用通过 USB 读取接收器的设备状态，不读取或录制音频。",
+                    "The app reads device status over USB. It never accesses or records microphone audio."),
+                  systemImage: "hand.raised")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 510, alignment: .leading).padding(.top, 8)
         }.frame(maxWidth: .infinity)
     }
 }

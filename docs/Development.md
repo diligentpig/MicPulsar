@@ -21,6 +21,8 @@ The test script runs the Objective-C parser suite, simulates a wake during a rea
 
 ### Check menu bar startup on multiple displays
 
+For local acceptance builds, run `bash build.sh build/trial`, `bash scripts/test.sh build/trial` and `bash scripts/package-trial.sh`. Use `/Applications/MicPulsar Trial.app` for every iteration. Keep the historical trial identifier `local.micbar.phasetwo` unchanged to preserve settings and menu bar placement. Leave the release app in place.
+
 On macOS 27.3, accessing `NSStatusItem.button` immediately can trigger a recursive AppKit layout while the system creates per-display snapshots. This also occurred in a minimal status item with no panel. The app waits 250 ms before the first button access on macOS 27 and later. USB polling starts immediately. This is a timing workaround and should be rechecked on new macOS versions.
 
 For this regression, run the installed test build with multiple displays connected. A copy outside Applications can get only a presentation scene and miss this path entirely. Run this from a logged-in desktop session after quitting the regular instance.
@@ -33,6 +35,8 @@ wait "$pid"
 ```
 
 Look for active and inactive snapshots on each display and no layout recursion warning. A run with simulated menu bar placement does not verify multi-display startup.
+
+For repeated manual trials, keep one separate test bundle identifier and one path in `/Applications`. Quit the previous instance before starting the next one. Check icon visibility after a cold launch **before** reopening the app. A rendered image, `isVisible`, and a working panel are insufficient to verify placement. If a menu bar manager is running, check its new-item destination and the actual section assigned to the trial. A separate trial can be hidden even when the release is visible. Preserve the user's layout.
 
 To render new screenshots, run the following command. The preview uses sample readings. The files ending in `-ZH-Appearance.png` and `-EN-Appearance.png` are the source images for the two README pages.
 
@@ -79,8 +83,42 @@ For a sleep or reconnect issue, the Receiver log records status transitions, wak
 
 1. [Receiver.m](../Sources/Receiver.m) looks for a matching USB vendor interface. It reads incoming reports and validates frame lengths, checksums and channel masks. Some receiver variants require a temporary alternate interface setting. The app restores it before closing the interface.
 2. The parser matches model names to transmitter addresses. It waits for two matching battery reports. A missing identity yields a generic label. A receiver product ID alone does not identify a transmitter model.
-3. [Model.swift](../Sources/Model.swift) schedules refreshes, checks the USB registry for reconnects, tracks notification state and selects the lowest readable battery level. On wake it discards any in-flight result and reads again, even if the USB registry ID is unchanged. A wake read that returns `timeout`, `busy`, `unknown` or `unlinked` gets one retry after three seconds. Any intervening refresh cancels that retry.
-4. [Art.swift](../Sources/Art.swift) maps the gauge to a display estimate. [Panel.swift](../Sources/Panel.swift) renders the panel content. [main.swift](../Sources/main.swift) keeps the natural icon width when opening either window. Rapid style changes hold the widest recent menu icon for 550 ms. [Settings.swift](../Sources/Settings.swift) hosts one reusable window with General, Appearance and About. Its controls share the live monitor. [Appearance.swift](../Sources/Appearance.swift) renders one or two sample transmitters without modifying the live readings. [MenuPanel.swift](../Sources/MenuPanel.swift) keeps the top-left corner fixed and tracks the button center independently for the arrow. A second click closes the panel from any page.
+3. [Model.swift](../Sources/Model.swift) schedules refreshes, checks the USB registry for reconnects, tracks notification state and keeps readings in transmitter slot order. On wake it discards any in-flight result and reads again, even if the USB registry ID is unchanged. A wake read that returns `timeout`, `busy`, `unknown` or `unlinked` gets one retry after three seconds. Any intervening refresh cancels that retry.
+4. [Art.swift](../Sources/Art.swift) maps the gauge to a display estimate. [Panel.swift](../Sources/Panel.swift) renders the panel content. [main.swift](../Sources/main.swift) keeps the natural icon width when opening either window. Rapid style changes hold the widest recent menu icon for 550 ms. [Settings.swift](../Sources/Settings.swift) hosts one reusable window with General, Appearance, Notifications, Battery History, Devices and About. Its controls share the live monitor. [Appearance.swift](../Sources/Appearance.swift) uses the live transmitters or a single sample if none are available. [MenuPanel.swift](../Sources/MenuPanel.swift) keeps the top-left corner fixed and tracks the button center independently for the arrow. A second click closes the panel from any page.
+
+### Device identity and notification checks
+
+On the tested 0x4011 receiver, the type 1 record contains a four-byte firmware version followed by a 14-character serial. Address zero identifies the receiver. The private display path only attaches transmitter identities to recognized Mini 2 models with matching active addresses. Conflicting or placeholder identifiers cannot be used for persistent identification. The public `--read` path skips identity decoding. Never log the private reading dictionary.
+
+Battery alerts follow a recognized transmitter across slot swaps. Without identity, a slot is only a temporary aid for deduplication. A confirmed disappearance ends the episode. A timeout or unknown gauge does not. Only a successful system submission suppresses further requests during the episode. After three failures, retries are spaced at least 15 minutes apart, with one earlier retry if the gauge drops to 5%.
+
+The low alert threshold uses the bottom three reported levels. The top-level alert requires a lower reading while charging, followed by the highest level while still charging. A failed read, wake, missing level or loss of connection breaks this sequence. Simultaneous events of one kind share a notification request. Its completion applies only to transmitters that still belong to that request. The two switches share system permission and retain independent preferences.
+
+### Battery history
+
+The running app opens `~/Library/Application Support/<bundle identifier>/BatteryHistory.sqlite3`. Release and trial builds have separate databases. UI tests use temporary databases. Recording is automatic and follows the existing USB refresh cadence. The earlier trial's `recordHistory` preference is ignored.
+
+Schema version 3 uses SQLite `user_version`, Unix milliseconds in UTC and the same hashed transmitter key as nicknames. A newer schema is left untouched. For each refresh that needs persistence, a single transaction on a serial queue writes the selected samples and updates the sessions. Neither serial numbers nor receiver slot numbers are used as database keys. The receiver alone cannot identify a microphone.
+
+The v1 migration separates device metadata, valid samples and interruptions in a single transaction and checks row counts before dropping the old table. A large free list can be reclaimed once after migration. Samples use a WITHOUT ROWID primary key on the local integer device ID and the exact millisecond timestamp. Each saved reading retains the original gauge, estimated percentage and charging flag. WAL uses synchronous FULL on the background queue. Use JSON for transfer because copying a live main file alone can miss recent WAL commits. Older builds cannot open a migrated database.
+
+Keep the latest successful poll per transmitter in memory. For stable readings the first poll at about 120 seconds since the last save (2 seconds of timer tolerance) becomes a checkpoint. Five-minute polls save every time. No additional timer runs. Level changes are saved immediately. Before a charging transition, disconnect, invalid reading, gap, sleep or quit, save the last successful endpoint at its actual timestamp. Export and import preview also flush pending endpoints. A new pending reading invalidates the preview. In-progress charts and details include the latest real reading. An abrupt exit can lose that pending endpoint and the next launch closes the record at the last durable sample.
+
+Only successive readings in the same state contribute time. Measure continuity between consecutive polls even when a poll does not trigger a write. A gap longer than 1.5 times the refresh interval plus five seconds closes the previous session at its last confirmed sample. Explicit failures, pauses, sleep, session changes and restarts also end a session. Cross-midnight sessions keep one identity. Split at calendar day boundaries when calculating totals. A `rise` row represents two readings separated by a disconnect. Exclude these rows from all duration and charge counts.
+
+The UI uses half-open local calendar ranges. Single readings remain inspectable but add no duration or session count. The chart and the list both clip durations to the selected interval. Drill-down changes the range. Selecting a bar narrows the list without changing the overall totals.
+
+JSON version 3 uses `format: MicPulsar`, a `names` dictionary indexed by device key and a `devices` array. Each device holds its hashed key, model, session records with ordered raw readings and gap markers. Timestamps are UTC Unix milliseconds. Omitted optional values are unknown. The export omits SQLite row IDs. The loader validates the version, key format, battery levels, chronology and endpoints before preview. At confirmation it rechecks conflicts inside a SQLite transaction. Imported active sessions become closed snapshots. Existing local names win.
+
+Version 3 uses `identityScheme` set to `serial-sha256-v1`. Compute the lowercase hexadecimal SHA-256 digest of the exact UTF-8 transmitter serial, preserving case and leading zeros. Do not add a newline, vendor, model or other bytes. Only a trusted, unambiguous hardware reading populates the local `devices.serial` column. Raw serial fields never enter the JSON, logs or nickname preferences.
+
+Versions 1 and 2 accept the old scheme `family-serial-sha256-v1` or a missing scheme. The Mini 2 legacy digest used UTF-8 `DJI/MicMini2/<serial>`. The database upgrade tags old keys with `legacy:` until a local serial resolves them. Preserve this tag in a new backup if a legacy transmitter has yet to reconnect. A reconnect rekeys old history or merges both generations in a transaction. Reject unsupported schemes before import.
+
+[HistoryMerge.swift](../Sources/HistoryMerge.swift) takes the union of overlapping same-state intervals and their measured samples. A verified overlap is required to join spans. Conflicting samples stay outside the totals in a separate table. JSON versions 2 and 3 support the optional conflicts array. The import preview checks the connection change count and SQLite data version at confirmation. A refresh during preview requires a new preview.
+
+Opening the panel checks the age of the last successful reading. Failed reads do not advance that timestamp. Reopening within five seconds of a read does not issue another request on the same receiver. The manual refresh button remains available.
+
+[DeviceSettings.swift](../Sources/DeviceSettings.swift) keeps device selection linked to a known transmitter across slot changes. Nicknames are stored locally under the hashed identity key. A missing or ambiguous identity disables editing. Never include actual serial numbers or names in screenshots, test fixtures or bug reports.
 
 When adding a device, include a synthetic fixture in [Test.m](../Tests/Test.m). Report parser coverage and physical verification separately. Include firmware versions when available and remove identifying details from reports.
 

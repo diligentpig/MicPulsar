@@ -2,8 +2,41 @@ import SwiftUI
 import ServiceManagement
 import UserNotifications
 import OSLog
+import CryptoKit
+
+struct DeviceIdentity {
+    let serial: String
+    let firmware: String?
+    let key: String
+    let legacyKey: String
+
+    static func digest(_ input: String) -> String {
+        SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func legacyTransmitterKey(_ serial: String) -> String {
+        "legacy:" + digest(Family.mini2.rawValue + "/" + serial)
+    }
+
+    enum Family: String {
+        // Frozen namespace for matching pre-v3 backups.
+        case mini2 = "DJI/MicMini2"
+        case receiver = "DJI/Receiver"
+    }
+
+    init?(_ fields: [String:Any]?, family: Family) {
+        guard let serial = fields?["serial"] as? String, !serial.isEmpty else { return nil }
+        self.serial = serial
+        firmware = fields?["firmware"] as? String
+        // Only the transmitter serial's exact UTF-8 bytes enter the portable ID.
+        // Receivers are never included in battery backups.
+        legacyKey = "legacy:" + Self.digest(family.rawValue + "/" + serial)
+        key = family == .mini2 ? Self.digest(serial) : Self.digest(family.rawValue + "/" + serial)
+    }
+}
 
 final class Monitor: ObservableObject {
+    let history: BatteryHistory
     private let prefs = UserDefaults.standard
     var previewOnly=false
     @Published var preferred = Locale.preferredLanguages
@@ -30,9 +63,12 @@ final class Monitor: ObservableObject {
     @Published var interval = Monitor.refreshInterval(UserDefaults.standard.integer(forKey:"seconds")) {
         didSet { if !previewOnly { prefs.set(interval,forKey:"seconds"); schedule() } }
     }
-    @Published var alerts = false
-    @Published private(set) var needsSettings = false
-    private var wantsAlerts = UserDefaults.standard.bool(forKey:"alerts")
+    @Published private(set) var alerts = UserDefaults.standard.bool(forKey: "alerts")
+    @Published private(set) var chargeAlerts = UserDefaults.standard.bool(forKey: "chargeAlerts")
+    @Published private(set) var threshold = TX.restoredThreshold(UserDefaults.standard.integer(forKey: "alertThreshold"))
+    @Published private(set) var permission: NoticeRoute?
+    private var wantsAlerts: Bool { alerts || chargeAlerts }
+    var needsSettings: Bool { wantsAlerts && permission != nil && permission != .allow }
     private var permissionEpoch = 0
     private var linkedEpoch:Int?
     private var watchUntil = Date.distantPast
@@ -41,10 +77,60 @@ final class Monitor: ObservableObject {
     }
     @Published var units:[TX]=[]
     @Published var state="start"
-    @Published var last:Date?
+    @Published private(set) var receiver: DeviceIdentity?
+    @Published private(set) var lastAttempt: Date?
+    @Published private(set) var lastSuccess: Date?
+    private var successfulReadings: [String:Date] = [:]
     @Published var busy=false
     @Published var panelHeightLimit = CGFloat.greatestFiniteMagnitude
     var showSettings: () -> Void = {}
+    var showPage: (SettingsPage, TX?) -> Void = { _, _ in }
+    @Published private(set) var deviceNames: [String:String] = {
+        let prefs = UserDefaults.standard
+        if let names = prefs.dictionary(forKey: "deviceNamesV3") as? [String:String] { return names }
+        let old = prefs.dictionary(forKey: "deviceNames") as? [String:String] ?? [:]
+        return Dictionary(uniqueKeysWithValues: old.map { ("legacy:" + $0.key, $0.value) })
+    }()
+
+    private func resolveNames() {
+        guard !previewOnly else { return }
+        var names = deviceNames
+        for identity in units.compactMap(\.identity) {
+            if let old = names.removeValue(forKey: identity.legacyKey), names[identity.key] == nil {
+                names[identity.key] = old
+            }
+        }
+        if names != deviceNames {
+            deviceNames = names
+            prefs.set(names, forKey:"deviceNamesV3")
+        }
+    }
+    func name(_ tx: TX) -> String {
+        tx.identity.flatMap { deviceNames[$0.key] } ?? l.model(tx)
+    }
+    func mergeNames(_ aliases: [String:String]) {
+        guard !previewOnly else { return }
+        deviceNames.merge(aliases) { local, _ in local }
+        resolveNames()
+        prefs.set(deviceNames, forKey: "deviceNamesV3")
+        update()
+    }
+    func rename(_ tx: TX, to value: String) {
+        // Never bind a rename from a stale editor to another transmitter in this slot.
+        guard let key = tx.identity?.key, units.contains(where: { $0.identity?.key == key }) else { return }
+        let name = String(value.prefix(32)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let alias = name.isEmpty || name == l.model(tx) ? nil : name
+        guard deviceNames[key] != alias else { return }
+        deviceNames[key] = alias
+        if !previewOnly {
+            prefs.set(deviceNames, forKey: "deviceNamesV3")
+            update()
+        }
+    }
+    func description(for tx: TX) -> String {
+        let prefix = units.count > 1 ? "TX\(tx.id) · " : ""
+        return prefix + name(tx) + " · " + l.value(tx) + " · " + l.status(tx)
+    }
     func syncLogin() {
         if !previewOnly { login = SMAppService.mainApp.status == .enabled }
     }
@@ -58,7 +144,12 @@ final class Monitor: ObservableObject {
     @Published var info=""
     @Published var login=false
     var update:()->Void={}
-    var focus: TX? {units.min { ($0.pct ?? 101) < ($1.pct ?? 101) }}
+    var focus: TX? {
+        units.min {
+            if $0.low != $1.low { return $0.low }
+            return ($0.pct ?? 101) < ($1.pct ?? 101)
+        }
+    }
     var message:String { l.message(state) }
     private var timer:Timer?
     private var watcher:Timer?
@@ -68,16 +159,21 @@ final class Monitor: ObservableObject {
     private let read:()->[String:Any]
     private let log:Logger
     convenience init(){
-        self.init(presence:MBPresence,read:MBRead,log:Logger(subsystem:"local.micbar.djiusb",category:"Receiver"))
+        self.init(presence:MBPresence,read:MBDisplayRead,log:Logger(subsystem:"local.micbar.djiusb",category:"Receiver"))
     }
-    init(presence:@escaping ()->UInt64,read:@escaping ()->[String:Any],log:Logger=Logger(.disabled)){
+    init(presence:@escaping ()->UInt64,read:@escaping ()->[String:Any],log:Logger=Logger(.disabled),history:BatteryHistory = BatteryHistory()){
+        self.history = history
         self.log=log
         self.presence=presence
         self.read=read
     }
     private var session:UInt64=0
-    private var notified=Set<String>()
+    private var deliveries = DeliveryState()
+    var deliver: (UNNotificationRequest, @escaping (Error?) -> Void) -> Void = { request, done in
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: done)
+    }
     func start(){
+        history.start()
         syncLogin()
         syncPermission()
         session=presence()
@@ -96,7 +192,23 @@ final class Monitor: ObservableObject {
         timer=Timer.scheduledTimer(withTimeInterval:Double(interval),repeats:true){[weak self] _ in self?.refresh()}
         timer?.tolerance=2
     }
+    func refreshIfStale(now: Date = Date()) {
+        guard !busy else { return }
+        if presence() == session {
+            if let attempt = lastAttempt, (0..<5).contains(now.timeIntervalSince(attempt)) { return }
+            if let lastSuccess, (0...60).contains(now.timeIntervalSince(lastSuccess)),
+               state == "ok", units.allSatisfy({ $0.pct != nil }) { return }
+        }
+        refresh()
+    }
+
+    func previousReading(for tx: TX) -> Date? {
+        guard tx.pct == nil, let key = tx.identity?.key else { return nil }
+        return successfulReadings[key]
+    }
+
     func refresh(afterWake:Bool=false){
+        if afterWake { deliveries.interruptCharging() }
         if busy {
             if afterWake {wakePending=true}
             return
@@ -105,10 +217,17 @@ final class Monitor: ObservableObject {
         busy=true
         let before=presence()
         if before != session {
+            history.interrupt(before == 0 ? "absent" : "receiverChanged")
             log.notice("USB session changed, receiver present: \(before != 0,privacy:.public)")
-            notified.removeAll()
+            resetDeliveries()
+            receiver = nil
+            units = []
+            state = before == 0 ? "absent" : "start"
+            successfulReadings.removeAll()
+            if before != 0 { lastSuccess = nil }
             session=before
         }
+        let historyToken = history.generation
         DispatchQueue.global(qos:.utility).async { [self] in
             let data=read()
             DispatchQueue.main.async { [self] in
@@ -132,12 +251,22 @@ final class Monitor: ObservableObject {
                         self?.refresh()
                     }
                 }
+                self.receiver = DeviceIdentity(data["receiver"] as? [String:Any], family: .receiver)
                 self.units=(data["tx"] as? [[String:Any]] ?? []).compactMap { u in
                     guard let id=u["id"] as? Int, let model=u["model"] as? String,
                           let g=u["gauge"] as? Int,let charging=u["charging"] as? Bool else{return nil}
-                    return TX(id:id,model:model,gauge:g,charging:charging)
+                    let identity = model == "DJI Mic Mini 2" ? DeviceIdentity(u, family: .mini2) : nil
+                    return TX(id:id,model:model,gauge:g,charging:charging,identity:identity)
                 }
-                self.last=Date()
+                let now = Date()
+                self.history.capture(self.units, state: result, at: now, interval: self.interval, generation: historyToken)
+                self.resolveNames()
+                self.lastAttempt = now
+                let readable = self.units.filter { $0.pct != nil }
+                if !readable.isEmpty { self.lastSuccess = now }
+                for tx in readable {
+                    if let key = tx.identity?.key { self.successfulReadings[key] = now }
+                }
                 self.update()
                 self.checkBattery()
             }
@@ -156,31 +285,27 @@ final class Monitor: ObservableObject {
     // Remember intent separately from system authorization. A passive recheck
     // never opens System Settings and never requests additional permissions.
     func syncPermission(interactive:Bool = false) {
-        guard !previewOnly, wantsAlerts else {return}
+        guard !previewOnly else {return}
         let token=permissionEpoch
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             DispatchQueue.main.async {
-                guard self.permissionEpoch == token, self.wantsAlerts else { return }
+                guard self.permissionEpoch == token else { return }
                 let asked = self.prefs.bool(forKey:"alertPromptRequested")
                 let route=NoticeAccess.route(settings.authorizationStatus,requested:asked)
                 self.applyPermission(route,interactive:interactive)
             }
         }
     }
-    private func applyPermission(_ route:NoticeRoute, interactive:Bool) {
+    func applyPermission(_ route: NoticeRoute, interactive: Bool) {
+        let changed = permission != route
+        permission = route
         if route == .allow {
-            if interactive && !alerts {permissionEpoch += 1}
             watchUntil = .distantPast
-            let changed = !alerts
-            alerts=true
-            needsSettings=false
-            if info=="notify" {info=""}
-            if changed {checkBattery()}
+            if info == "notify" { info = "" }
+            if (changed || interactive) && wantsAlerts { checkBattery() }
             return
         }
-        alerts=false
-        needsSettings=true
-        guard interactive else {return}
+        guard interactive, wantsAlerts, !previewOnly else { return }
         watchUntil=Date().addingTimeInterval(180)
         if route == .settings {
             if linkedEpoch != permissionEpoch {showNotificationSettings()}
@@ -190,7 +315,7 @@ final class Monitor: ObservableObject {
         prefs.set(true,forKey:"alertPromptRequested")
         // A macOS banner can disappear without a completion callback.
         DispatchQueue.main.asyncAfter(deadline:.now()+8) {
-            guard self.permissionEpoch == token, self.wantsAlerts, !self.alerts,
+            guard self.permissionEpoch == token, self.wantsAlerts, self.permission != .allow,
                   self.linkedEpoch != token else {return}
             self.syncPermission(interactive:true)
         }
@@ -207,34 +332,83 @@ final class Monitor: ObservableObject {
         linkedEpoch=permissionEpoch
         watchUntil=Date().addingTimeInterval(180)
         Task { @MainActor in
-            guard self.wantsAlerts && !self.alerts else {return}
-            self.needsSettings=true
+            guard self.needsSettings else {return}
             if !NoticeAccess.open() { self.info="notify" }
         }
     }
-    func setAlerts(_ enabled:Bool){
-        guard !previewOnly else {return}
-        info=""
-        permissionEpoch += 1
-        wantsAlerts=enabled
-        prefs.set(enabled,forKey:"alerts")
-        if !enabled {
-            alerts=false;needsSettings=false;watchUntil = .distantPast
-            notified.removeAll();return
+    func setAlert(_ kind: BatteryAlert, enabled: Bool) {
+        switch kind {
+        case .low:
+            guard alerts != enabled else { return }
+            alerts = enabled
+            if !previewOnly { prefs.set(enabled, forKey: "alerts") }
+        case .top:
+            guard chargeAlerts != enabled else { return }
+            chargeAlerts = enabled
+            if !previewOnly { prefs.set(enabled, forKey: "chargeAlerts") }
         }
-        syncPermission(interactive:true)
+        if !enabled {
+            deliveries.disable(kind)
+            updateDeliveryError()
+            // An outstanding permission request may still serve the other alert.
+            if wantsAlerts { return }
+            permissionEpoch += 1
+            watchUntil = .distantPast
+            if info == "notify" { info = "" }
+            return
+        }
+        permissionEpoch += 1
+        if !previewOnly {
+            syncPermission(interactive: true)
+        }
     }
-    func checkBattery(){
-        guard alerts else{return}
-        for t in units where t.pct != nil {
-            let key="TX\(t.id)-\(t.model)"
-            if !t.low { notified.remove(key);continue }
-            guard notified.insert(key).inserted else{continue}
-            let note=UNMutableNotificationContent()
-            note.title=l("麦克风电量低","Low mic battery")
-            note.body=l.tip(t)
-            UNUserNotificationCenter.current().add(.init(identifier:key,content:note,trigger:nil)){ error in
-                if error != nil { DispatchQueue.main.async {self.info="delivery"} }
+    func setThreshold(_ value: Int) {
+        guard TX.thresholds.contains(value), value != threshold else { return }
+        threshold = value
+        if !previewOnly {
+            prefs.set(value, forKey: "alertThreshold")
+            if alerts { checkBattery() }
+        }
+    }
+    private func resetDeliveries() {
+        deliveries = DeliveryState()
+        if info == "delivery" { info = "" }
+    }
+    private func updateDeliveryError() {
+        if deliveries.hasFailures {
+            if info.isEmpty { info = "delivery" }
+        } else if info == "delivery" { info = "" }
+    }
+    func checkBattery() {
+        guard !busy else { return }
+        guard state == "ok" || state == "unlinked" else {
+            deliveries.interruptCharging()
+            updateDeliveryError()
+            return
+        }
+        let requests = deliveries.observe(units, lowThreshold: alerts ? threshold : nil,
+                                          top: chargeAlerts, authorized: permission == .allow)
+        updateDeliveryError()
+        for batch in requests {
+            let note = UNMutableNotificationContent()
+            let devices = batch.units.map { tx in
+                let prefix = units.count > 1 ? "TX\(tx.id) · " : ""
+                return prefix + name(tx) + " · " + l.value(tx)
+            }
+            switch batch.kind {
+            case .low:
+                note.title = l("麦克风电量低", "Low mic battery")
+                note.body = devices.joined(separator: "\n")
+            case .top:
+                note.title = l("麦克风已充至最高档", "Mic reached the top battery level")
+                note.body = devices.joined(separator: "\n")
+            }
+            let token = batch.token
+            deliver(.init(identifier: token.uuidString, content: note, trigger: nil)) { [weak self] error in
+                DispatchQueue.main.async {
+                    guard let self, self.deliveries.complete(token, accepted: error == nil) else { return }
+                    self.updateDeliveryError()
+                }
             }
         }
     }

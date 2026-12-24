@@ -6,7 +6,7 @@
 <p align="center">macOS 14+ · Apple silicon · SwiftUI · English &amp; 简体中文</p>
 <p align="center"><a href="README.zh-CN.md">简体中文</a> · <a href="#compatibility">Compatibility</a> · <a href="#get-started">Get started</a> · <a href="docs/Development.md">Development</a></p>
 
-When two people are wearing mics, the battery that matters is the one about to run out. MicPulsar puts the **lowest available reading** in your menu bar. Click it to see each transmitter’s model, battery estimate and charging status.
+When two people are wearing mics, the battery that matters is the one about to run out. MicPulsar shows the battery and charging status of each transmitter in the menu bar. A warning appears at about 5% when a transmitter is off the charger. Click it to see each transmitter’s model, battery estimate and charging status.
 
 ![Appearance settings and live battery preview with sample data](docs/images/MicPulsar-EN.png)
 
@@ -41,10 +41,26 @@ open build/MicPulsar.app
 ```
 
 1. Connect your USB receiver and turn on the paired transmitter. Allow a few seconds for the first reading.
-2. Click the menu bar icon to inspect the transmitters. Use **↻** to refresh immediately or enable **Low battery alerts** for local notifications.
+2. Click the menu bar icon to inspect the transmitters. Use **↻** to refresh immediately. Click a device name or transmitter card to see its details.
 3. Open the gear button and select **Appearance** to preview **Ring**, **Percent** or **Stacked**. Choose Solid, Wave, Outline, Wireless or Pulsar. You can also change the transmitter artwork.
+4. Choose **Low battery alerts** and **Top battery level** independently under **Notifications**. Simultaneous alerts of the same type appear in one notification.
+5. Open **Devices** to check serial numbers and firmware versions. Nicknames apply immediately on this computer and require a reliable device identifier.
 
-The default refresh interval is two minutes. Choose 30 seconds, 1, 2 or 5 minutes in Settings. The app follows your system language unless you select English or Chinese.
+**Low battery alerts** notify you once at or below about 5%, 20% (default) or 40% while the mic is unplugged from power. The threshold leaves the menu bar warning colors unchanged.
+
+**Top battery level** is off by default. It sends one alert when the microphone’s battery gauge rises to its highest level (about 100%) during charging. A mic that disconnects in its charging case and reconnects at 100% will not trigger this alert.
+
+**Battery History** automatically saves battery readings and connection times for microphones with a reliable identifier. The app never accesses or records microphone audio. The local device table stores the transmitter’s original serial number so this computer can recognize it across backup versions. On a shared computer, this history stays in the current user account.
+
+Usage time includes only periods when the microphone is connected to the receiver and running on battery power. Timing pauses when battery readings are unavailable.
+
+Every successful refresh updates the current duration. When the battery level and charging state stay the same, history saves a reading about every two minutes, or every five minutes if you chose five-minute refreshes. Level and charging changes are saved as soon as they are detected. A record covers a continuous period of usage or charging. Switching between the two, disconnecting, missing a reading, putting the computer to sleep or quitting the app ends the record at the last successful reading. Time between the last reading in one state and the first in another is excluded. A higher reading after reconnection is listed separately with unknown charging time. An abrupt shutdown can lose the latest unsaved reading.
+
+Select **Total usage** or **Total charging** to switch charts. Select a bar to find records for that period, then open a record to see its raw readings. A chart appears when the battery level changes. Typical durations use the median of at least three complete records in the selected range.
+
+Choose **Manage data…** at the bottom of Battery History, then **Export…** or **Import…**. A preview shows the changes before you confirm an import. Keep JSON backups private. They contain nicknames, battery readings, timestamps and device IDs calculated from each transmitter’s serial number alone using SHA-256. The serial number field stays on this computer. Import keeps local nicknames and merges overlapping records in the same charging state. It counts shared time once. If two readings disagree at the same instant or the charging states conflict, local readings take precedence. The other readings are saved separately and included in future exports. New backups use JSON format 3. Older files remain readable. Older IDs stay marked as legacy until the original microphone is recognized. Reconnect the microphone to match older records with newer ones. The file size limit is 256 MB.
+
+The default refresh interval is two minutes. Choose 30 seconds, 1, 2 or 5 minutes in Settings. Opening the panel refreshes readings older than 60 seconds. If the receiver disconnects or a read fails, the panel shows the last successful reading time when available. The app follows your system language unless you select English or Chinese.
 
 ## Why does the percentage jump?
 
@@ -58,7 +74,7 @@ A value of 0 means unknown. The last two levels trigger the low-battery indicato
 
 ## Privacy and troubleshooting
 
-MicPulsar reads the receiver’s USB status interface. It does not record audio or upload microphone readings. Preferences stay on your Mac. Notifications are optional. The preview contacts GitHub for update checks and downloads when requested or enabled. GitHub receives network metadata including your IP address and app version. The default source build has no updater.
+MicPulsar reads the receiver’s USB status interface. It does not record audio or upload microphone readings. For supported transmitters, it saves serial numbers locally. Receiver serial numbers and firmware versions stay in memory. Serial numbers are omitted from logs and command-line readings. Preferences stay on your Mac. Notifications are optional. The preview contacts GitHub for update checks and downloads when requested or enabled. GitHub receives network metadata including your IP address and app version. The default source build has no updater.
 
 - **No reading?** Check pairing, close other tools using the receiver’s status interface and click **↻**. Wait until recording ends before unplugging a receiver.
 - **Audio works after wake but the battery is missing?** Audio and battery reports use separate USB interfaces. MicPulsar reads again on wake and retries once after three seconds if the read times out. If reports still don’t arrive, unplug and reconnect the USB receiver after recording or calls.
