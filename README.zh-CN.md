@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/icons/MicPulsar-Color.png" width="124" alt="麦冲星">
+  <img src="https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/assets/icons/MicPulsar-Color.png" width="124" alt="麦冲星">
 </p>
 <h1 align="center">麦冲星 · MicPulsar</h1>
 <p align="center"><strong>在 Mac 菜单栏查看 DJI 无线麦克风的剩余电量。</strong></p>
 <p align="center">macOS 14 及以上 · Apple 芯片 · SwiftUI · 简体中文与英语</p>
 <p align="center"><a href="https://github.com/diligentpig/MicPulsar/releases/latest"><strong>下载 Mac 版</strong></a> · <a href="README.md">English</a> · <a href="docs/Guide.zh-CN.md">使用指南</a> · <a href="CHANGELOG.zh-CN.md">更新日志</a></p>
 
-![麦冲星 1.5.0 外观设置与菜单栏面板，示例 DJI Mic Mini 2 电量为 70%](docs/images/MicPulsar-ZH.png)
+[![麦冲星 1.5.0 外观设置与菜单栏面板，示例 DJI Mic Mini 2 电量为 70%](https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/docs/images/MicPulsar-ZH.png)](docs/images/MicPulsar-ZH.png)
 
 插入 DJI USB 接收器，点菜单栏图标就能查看每支发射器的电量。你可以给麦克风起昵称，设置低电量提醒，也可以在充电达到最高档时收到通知。
 
@@ -15,8 +15,8 @@
 <details>
 <summary>查看单日曲线和近 30 天汇总示例</summary>
 
-![使用与充电时段示例](docs/images/MicPulsar-Today-ZH.png)
-![近 30 天每日用量示例](docs/images/MicPulsar-Overview-ZH.png)
+[![使用与充电时段示例](https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/docs/images/MicPulsar-Today-ZH.png)](docs/images/MicPulsar-Today-ZH.png)
+[![近 30 天每日用量示例](https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/docs/images/MicPulsar-Overview-ZH.png)](docs/images/MicPulsar-Overview-ZH.png)
 
 </details>
 

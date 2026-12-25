@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/icons/MicPulsar-Color.png" width="124" alt="MicPulsar">
+  <img src="https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/assets/icons/MicPulsar-Color.png" width="124" alt="MicPulsar">
 </p>
 <h1 align="center">MicPulsar · 麦冲星</h1>
 <p align="center"><strong>Check your DJI wireless mic batteries from the macOS menu bar.</strong></p>
 <p align="center">macOS 14+ · Apple silicon · SwiftUI · English &amp; 简体中文</p>
 <p align="center"><a href="https://github.com/diligentpig/MicPulsar/releases/latest"><strong>Download for Mac</strong></a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/Guide.md">User guide</a> · <a href="CHANGELOG.md">Changelog</a></p>
 
-![MicPulsar 1.5.0 appearance settings and menu bar panel with a sample DJI Mic Mini 2 at 70%](docs/images/MicPulsar-EN.png)
+[![MicPulsar 1.5.0 appearance settings and menu bar panel with a sample DJI Mic Mini 2 at 70%](https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/docs/images/MicPulsar-EN.png)](docs/images/MicPulsar-EN.png)
 
 Connect your DJI USB receiver and click the menu bar icon to check each transmitter. Give your mics names, choose a low battery threshold and get a notification when charging reaches the highest level.
 
@@ -15,8 +15,8 @@ Connect your DJI USB receiver and click the menu bar icon to check each transmit
 <details>
 <summary>See a sample day and 30-day overview</summary>
 
-![Sample timeline of usage and charging](docs/images/MicPulsar-Today-EN.png)
-![Sample daily totals over 30 days](docs/images/MicPulsar-Overview-EN.png)
+[![Sample timeline of usage and charging](https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/docs/images/MicPulsar-Today-EN.png)](docs/images/MicPulsar-Today-EN.png)
+[![Sample daily totals over 30 days](https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/docs/images/MicPulsar-Overview-EN.png)](docs/images/MicPulsar-Overview-EN.png)
 
 </details>
 

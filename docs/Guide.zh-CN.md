@@ -33,11 +33,11 @@
 
 **看今天**，蓝色表示电池供电，绿色表示充电。曲线下方列出各时段和已知的起止原因。图中这支麦克风从 11:20 充到 12:15，电量回到约 100%。
 
-![单日示例，累计使用 4 小时 40 分钟，充电 55 分钟](images/MicPulsar-Today-ZH.png)
+[![单日示例，累计使用 4 小时 40 分钟，充电 55 分钟](https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/docs/images/MicPulsar-Today-ZH.png)](images/MicPulsar-Today-ZH.png)
 
 **比较多天**，选择「近 7 天」或「近 30 天」，点「累计使用」或「累计充电」切换柱状图。点某一天即可查看当天的电量曲线和时段。
 
-![近 30 天使用量示例及每天使用和充电的时长汇总](images/MicPulsar-Overview-ZH.png)
+[![近 30 天使用量示例及每天使用和充电的时长汇总](https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/docs/images/MicPulsar-Overview-ZH.png)](images/MicPulsar-Overview-ZH.png)
 
 ### 时长如何计算
 

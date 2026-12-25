@@ -33,11 +33,11 @@ Click the **chart button** between Refresh and Settings in the menu bar panel. H
 
 **Today** shows the battery curve and the reason each period started or ended, when known. Blue shows time on battery and green shows charging. In this example, the mic charged from 11:20 to 12:15 and reached about 100%.
 
-![Sample day with 4 hours 40 minutes on battery and 55 minutes of charging](images/MicPulsar-Today-EN.png)
+[![Sample day with 4 hours 40 minutes on battery and 55 minutes of charging](https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/docs/images/MicPulsar-Today-EN.png)](images/MicPulsar-Today-EN.png)
 
 **Compare days** by selecting 7 or 30 days. Switch between **Total usage** and **Total charging**, then click a day to see its timeline.
 
-![Sample 30-day usage chart and daily totals for battery use and charging](images/MicPulsar-Overview-EN.png)
+[![Sample 30-day usage chart and daily totals for battery use and charging](https://cdn.jsdelivr.net/gh/diligentpig/MicPulsar@77efb13e2bdd18f05e9acb0955d35288d0403aba/docs/images/MicPulsar-Overview-EN.png)](images/MicPulsar-Overview-EN.png)
 
 ### How time is counted
 
