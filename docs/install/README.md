@@ -2,7 +2,7 @@
 
 By diligentpig & Codex
 
-Preview with a local signature. Not notarized by Apple. Requires a Mac with Apple silicon running macOS 14 or later.
+The app is ad hoc signed and has not been notarized by Apple. Requires a Mac with Apple silicon running macOS 14 or later.
 
 ## Install or update
 
@@ -13,6 +13,6 @@ Preview with a local signature. Not notarized by Apple. Requires a Mac with Appl
 
 ## First launch and updates
 
-The preview relaxes library validation for Sparkle testing. If macOS blocks launch, verify the source and checksum and review [Apple’s security guidance](https://support.apple.com/102445). Respect any restrictions on your Mac.
+The app uses a library validation exception for Sparkle. If macOS blocks launch, verify the source and checksum and review [Apple’s security guidance](https://support.apple.com/102445). Respect any restrictions on your Mac.
 
 In 1.4.0 and later, open Settings → General → Software Update. In 1.3.3, open Settings → Software Update. In 1.3.1 and 1.3.2, use Settings → About MicPulsar. New installations of 1.4.0 and later check automatically. Downloads are opt-in. Choose Install and Relaunch or let the update install when you quit.
