@@ -23,7 +23,7 @@ struct HistoryPoint: Equatable {
     }
 }
 
-struct HistorySession: Identifiable {
+struct HistorySession: Identifiable, Equatable {
     enum Kind: String { case usage, charging, rise }
     let id: Int64
     let kind: Kind

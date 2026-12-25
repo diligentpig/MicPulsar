@@ -1,5 +1,42 @@
-#import "../Sources/Receiver.m"
+#import <CoreAudio/CoreAudio.h>
+#import <Foundation/Foundation.h>
 #include <assert.h>
+// Substitute only the Core Audio property reader, without opening a live device.
+static BOOL active, missing, duplicate, absent;
+static OSStatus audioData(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32 qualifierSize, const void *qualifier, UInt32 *size, void *output) {
+    switch(address->mSelector){
+        case kAudioHardwarePropertyDevices: {
+            AudioDeviceID list[]={100,101,102};
+            *size=sizeof(list);
+            memcpy(output,list,*size);
+            return 0;
+        }
+        case kAudioDevicePropertyTransportType:
+            *(UInt32*)output=object==100?kAudioDeviceTransportTypeVirtual:kAudioDeviceTransportTypeUSB;
+            return 0;
+        case kAudioDevicePropertyModelUID:
+            assert(object!=100);
+            *(CFStringRef*)output=CFRetain(!absent && (object==101 || duplicate)?CFSTR("Wireless Mic Rx:2CA3:4011"):CFSTR("other"));
+            return 0;
+        case kAudioDevicePropertyDeviceIsRunningSomewhere:
+            if(missing)return -1;
+            *(UInt32*)output=active;
+            return 0;
+        default:return -1;
+    }
+}
+#define AudioObjectGetPropertyData audioData
+#import "../Sources/Receiver.m"
+#undef AudioObjectGetPropertyData
+static void testAudioGuard(void) {
+    assert(MBReceiverIdle());
+    active=YES; assert(!MBReceiverIdle()); active=NO;
+    missing=YES; assert(!MBReceiverIdle()); missing=NO;
+    duplicate=YES; assert(!MBReceiverIdle()); duplicate=NO;
+    absent=YES; assert(!MBReceiverIdle());
+    puts("PASS: virtual device ignored, idle accepted, active, unknown, duplicate and missing audio rejected");
+}
+
 static NSMutableData *packet(int kind,int size){
     NSMutableData *d=[NSMutableData dataWithLength:size];
     uint8_t *p=d.mutableBytes;
@@ -12,6 +49,7 @@ static void finish(NSMutableData *d){
     int c=crc(p,n-2,0x3692,0x8408);p[n-2]=c;p[n-1]=c>>8;
 }
 int main(){@autoreleasepool{
+    testAudioGuard();
     for(int mask=0;mask<16;mask++)for(int g=0;g<8;g++) {
         NSMutableData *d=packet(3,54+32*__builtin_popcount(mask));
         uint8_t *p=d.mutableBytes;p[44]=mask;int k=52;

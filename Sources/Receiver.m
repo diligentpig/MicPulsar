@@ -1,18 +1,86 @@
 #import "Receiver.h"
 #import <IOKit/IOKitLib.h>
 #import <IOUSBHost/IOUSBHost.h>
+#import <CoreAudio/CoreAudio.h>
 
-// MicPulsar uses only the vendor interface. No output pipes, HID reports or audio data.
+// Reads use only the vendor interface. No output pipes, HID reports or audio data.
 // Protocol references and assumptions are listed in docs/Development.md.
+static NSArray<NSNumber *> *products(void) {
+    return @[@0x4011, @0x4015, @0x4115];
+}
+static NSMutableDictionary *receiverMatch(NSNumber *product) {
+    NSMutableDictionary *m = CFBridgingRelease(IOServiceMatching("IOUSBHostInterface"));
+    m[@"IOPropertyMatch"] = @{@"idVendor":@0x2ca3, @"idProduct":product,
+                             @"bInterfaceNumber":product.intValue == 0x4011 ? @6 : @4,
+                             @"bInterfaceClass":@255};
+    return m;
+}
 static io_service_t findDevice(int *pid) {
-    for (NSNumber *product in @[@0x4011,@0x4015,@0x4115]) {
-        NSMutableDictionary *m=CFBridgingRelease(IOServiceMatching("IOUSBHostInterface"));
-        m[@"IOPropertyMatch"]=@{@"idVendor":@0x2ca3,@"idProduct":product,@"bInterfaceNumber":product.intValue==0x4011?@6:@4,@"bInterfaceClass":@255};
+    for (NSNumber *product in products()) {
+        NSMutableDictionary *m = receiverMatch(product);
+        if (!m) continue;
         io_service_t s=IOServiceGetMatchingService(kIOMainPortDefault,(__bridge_retained CFDictionaryRef)m);
         if(s){ *pid=product.intValue;return s; }
     }
     return 0;
 }
+
+// One main-run-loop source owns both arrival and termination notifications.
+// The initial enumeration must also be drained to arm each iterator.
+@interface MBReceiverObserver : NSObject {
+    IONotificationPortRef _port;
+    CFRunLoopSourceRef _source;
+    NSMutableArray<NSNumber *> *_iterators;
+}
+@property(nonatomic,copy) void (^change)(BOOL);
+@end
+
+static BOOL drainServices(io_iterator_t iterator) {
+    io_service_t service;
+    while ((service = IOIteratorNext(iterator))) IOObjectRelease(service);
+    return IOIteratorIsValid(iterator);
+}
+static void receiverChanged(void *context, io_iterator_t iterator) {
+    MBReceiverObserver *owner = (__bridge MBReceiverObserver *)context;
+    owner.change(drainServices(iterator));
+}
+
+@implementation MBReceiverObserver
+- (instancetype)initWithChange:(void (^)(BOOL))change {
+    if (!(self = [super init])) return nil;
+    _change = [change copy];
+    _iterators = [NSMutableArray array];
+    _port = IONotificationPortCreate(kIOMainPortDefault);
+    if (!_port) return nil;
+    const char *events[] = {kIOFirstMatchNotification, kIOTerminatedNotification};
+    for (NSNumber *product in products()) {
+        for (int i = 0; i < 2; ++i) {
+            NSMutableDictionary *match = receiverMatch(product);
+            if (!match) return nil;
+            io_iterator_t iterator = IO_OBJECT_NULL;
+            kern_return_t result = IOServiceAddMatchingNotification(_port, events[i],
+                (__bridge_retained CFDictionaryRef)match, receiverChanged, (__bridge void *)self, &iterator);
+            if (result != KERN_SUCCESS || !iterator) return nil;
+            [_iterators addObject:@(iterator)];
+            if (!drainServices(iterator)) return nil;
+        }
+    }
+    _source = IONotificationPortGetRunLoopSource(_port);
+    if (!_source) return nil;
+    CFRunLoopAddSource(CFRunLoopGetMain(), _source, kCFRunLoopCommonModes);
+    return self;
+}
+- (void)dealloc {
+    if (_source) CFRunLoopRemoveSource(CFRunLoopGetMain(), _source, kCFRunLoopCommonModes);
+    for (NSNumber *iterator in _iterators) IOObjectRelease(iterator.unsignedIntValue);
+    if (_port) IONotificationPortDestroy(_port);
+}
+@end
+
+NSObject *MBObserveReceiver(void (^change)(BOOL)) {
+    return [[MBReceiverObserver alloc] initWithChange:change];
+}
+
 uint64_t MBPresence(void) {
     int pid=0; uint64_t value=0;
     io_service_t s=findDevice(&pid);
@@ -158,7 +226,8 @@ static NSDictionary *samplePipe(IOUSBHostPipe *pipe, BOOL showIdentity){
     while(NSProcessInfo.processInfo.systemUptime-start<3.6){
         NSUInteger n=0;
         if(![pipe sendIORequestWithData:data bytesTransferred:&n completionTimeout:0.55 error:&error]){
-            if(error.code==(int)kIOReturnTimeout)continue;
+            if(error.code==(int)kIOReturnTimeout && !n)continue;
+            if(!total)return @{@"state":@"unknown"};
             break;
         }
         if(!n)continue;
@@ -191,8 +260,64 @@ static NSDictionary *readReceiver(BOOL showIdentity){
     IOUSBHostPipe *pipe=[dev copyPipeWithAddress:pid==0x4011?0x86:0x81 error:&err];
     if(!pipe && pid!=0x4011)pipe=[dev copyPipeWithAddress:0x84 error:&err];
     if(pipe)out=samplePipe(pipe,showIdentity && pid==0x4011);
+    if(showIdentity && pid==0x4011 && [out[@"state"] isEqual:@"timeout"])
+        out=@{@"state":@"timeout", @"canReconnect":@YES};
     if(selected)[dev selectAlternateSetting:0 error:NULL];
     [dev destroy];return out;
 }
 NSDictionary *MBRead(void){return readReceiver(NO);}
 NSDictionary *MBDisplayRead(void){return readReceiver(YES);}
+
+// Only the tested 0x4011 model. Fail closed on unknown or ambiguous audio state.
+BOOL MBReceiverIdle(void) {
+    AudioObjectPropertyAddress list={kAudioHardwarePropertyDevices,kAudioObjectPropertyScopeGlobal,0};
+    AudioObjectPropertyAddress transport={kAudioDevicePropertyTransportType,kAudioObjectPropertyScopeGlobal,0};
+    AudioObjectPropertyAddress model={kAudioDevicePropertyModelUID,kAudioObjectPropertyScopeGlobal,0};
+    AudioObjectPropertyAddress running={kAudioDevicePropertyDeviceIsRunningSomewhere,kAudioObjectPropertyScopeGlobal,0};
+    AudioDeviceID devices[128];
+    UInt32 size=sizeof(devices);
+    if(AudioObjectGetPropertyData(kAudioObjectSystemObject,&list,0,NULL,&size,devices)
+       || size>=sizeof(devices) || size%sizeof(*devices))return NO;
+    AudioDeviceID match=kAudioObjectUnknown;
+    for(UInt32 i=0;i<size/sizeof(*devices);i++){
+        // Virtual devices may not publish a model UID.
+        UInt32 type=0, length=sizeof(type);
+        if(AudioObjectGetPropertyData(devices[i],&transport,0,NULL,&length,&type) || length!=sizeof(type))return NO;
+        if(type!=kAudioDeviceTransportTypeUSB)continue;
+        CFStringRef uid=NULL;
+        length=sizeof(uid);
+        if(AudioObjectGetPropertyData(devices[i],&model,0,NULL,&length,&uid) || !uid)return NO;
+        NSString *name=CFBridgingRelease(uid);
+        if(![name isEqual:@"Wireless Mic Rx:2CA3:4011"])continue;
+        if(match!=kAudioObjectUnknown)return NO;
+        match=devices[i];
+    }
+    if(match==kAudioObjectUnknown)return NO;
+    UInt32 busy=1;
+    size=sizeof(busy);
+    return !AudioObjectGetPropertyData(match,&running,0,NULL,&size,&busy) && size==sizeof(busy) && !busy;
+}
+
+MBReconnectResult MBReconnect(uint64_t expectedSession) {
+    if(!MBReceiverIdle())return MBReconnectResultInUse;
+    // Resolve the exact interface from the failed read, never a replacement or hub.
+    int pid=0;
+    io_service_t service=findDevice(&pid), parent=0;
+    uint64_t session=0;
+    if(!service)return MBReconnectResultUnavailable;
+    BOOL matched=pid==0x4011 && expectedSession!=0 &&
+        !IORegistryEntryGetRegistryEntryID(service,&session) && session==expectedSession &&
+        !IORegistryEntryGetParentEntry(service,kIOServicePlane,&parent);
+    IOObjectRelease(service);
+    if(!matched)return MBReconnectResultUnavailable;
+    IOUSBHostDevice *device=nil;
+    if(IOObjectConformsTo(parent,"IOUSBHostDevice"))
+        device=[[IOUSBHostDevice alloc] initWithIOService:parent options:0 queue:nil error:NULL interestHandler:nil];
+    IOObjectRelease(parent);
+    if(!device)return MBReconnectResultUnavailable;
+    MBReconnectResult result=MBReconnectResultInUse;
+    if(MBReceiverIdle())
+        result=[device resetWithError:NULL] ? MBReconnectResultRestarted : MBReconnectResultUnavailable;
+    [device destroy];
+    return result;
+}

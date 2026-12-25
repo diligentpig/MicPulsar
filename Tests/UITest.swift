@@ -193,6 +193,7 @@ import UserNotifications
                                      ["state":"absent"],["state":"unlinked","receiver":rx]]
     var presence: UInt64 = 12
     let m = Monitor(presence:{ presence },read:{responses.removeFirst()})
+    m.previewOnly = true
     func waitForRead() {
         let deadline = Date().addingTimeInterval(2)
         while m.busy && Date() < deadline { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
@@ -202,9 +203,13 @@ import UserNotifications
     let success = m.lastSuccess!
     precondition(m.receiver?.serial == rx["serial"] && m.receiver?.firmware == rx["firmware"])
     precondition(m.units.first?.identity?.firmware == "02.03.11.00")
-    m.refreshIfStale(now:success.addingTimeInterval(60))
-    precondition(!m.busy && responses.count == 4)
-    m.refreshIfStale(now:success.addingTimeInterval(61)); waitForRead()
+    for seconds in [30,60,120,300] {
+        m.interval = seconds
+        m.refreshIfStale(now:success.addingTimeInterval(Double(seconds) - 0.1))
+        precondition(!m.busy && responses.count == 4)
+    }
+    m.interval = 120
+    m.refreshIfStale(now:success.addingTimeInterval(120)); waitForRead()
     precondition(m.previousReading(for:m.units[0]) == success && m.lastSuccess == success)
     m.refreshIfStale(now:m.lastAttempt!.addingTimeInterval(1))
     precondition(!m.busy)
@@ -238,10 +243,201 @@ import UserNotifications
     let manual=Monitor(presence:{42},read:{manualReads+=1;return ["state":"timeout"]})
     manual.update={ [unowned manual] in if manualReads==1 {manual.refresh()} }
     manual.refresh(afterWake:true)
+    var coldReads = 0, resets = 0
+    let timeout: [String:Any] = ["state":"timeout","canReconnect":true]
+    let cold = Monitor(presence: { 42 }, read: {
+        coldReads += 1
+        return resets == 0 ? timeout : ["state":"ok","tx":[["id":1,"model":"DJI Mic Mini 2","gauge":3,"charging":false]]]
+    }, receiverIdle: { true }, reconnect: { id in
+        precondition(id == 42 && coldReads == 2)
+        resets += 1
+        return .restarted
+    })
+    cold.refresh()
     RunLoop.main.run(until:Date().addingTimeInterval(6.5))
+    precondition(coldReads == 3 && resets == 1 && cold.focus?.pct == 70 && silent.recovery == .none)
     precondition(states==["timeout","ok"] && monitor.focus?.gauge==3 && !monitor.busy)
     precondition(attempts==2 && !silent.busy && manualReads==2 && !manual.busy)
-    print("PASS: same-session wake, stale result discarded, bounded retry and manual refresh")
+    print("PASS: same-session wake, stale result discarded, bounded retry, cold launch recovery and manual refresh")
+}
+
+@MainActor private func testReceiverEvents() {
+    let healthy: [String:Any] = ["state":"ok","tx":[["id":1,"model":"DJI Mic Mini 2","gauge":3,"charging":false]]]
+    let missing: [String:Any] = ["state":"absent"]
+    var identity: UInt64 = 10
+    var reads = 0, registrations = 0
+    var events: [(Bool) -> Void] = []
+    var available = true
+    var delay = false
+    let release = DispatchSemaphore(value:0)
+    let started = DispatchSemaphore(value:0)
+    let m = Monitor(presence: { identity }, read: {
+        reads += 1
+        let result = identity == 0 ? missing : healthy
+        if delay {
+            delay = false
+            started.signal()
+            precondition(release.wait(timeout: .now()+3) == .success)
+        }
+        return result
+    }, observeReceiver: { callback in
+        registrations += 1
+        guard available else { return nil }
+        events.append(callback)
+        return NSObject()
+    })
+    m.previewOnly = true
+    func step(_ seconds:Double = 0.18) { RunLoop.main.run(until:Date().addingTimeInterval(seconds)) }
+    func settle() {
+        let deadline = Date().addingTimeInterval(2)
+        while m.busy && Date() < deadline { step(0.01) }
+        precondition(!m.busy)
+    }
+    m.startReceiverMonitoring()
+    defer { m.stopMonitoring() }
+    settle()
+    precondition(m.state == "ok" && reads == 1 && registrations == 1 && !m.usingReceiverFallback)
+    let first = events[0]
+    first(true); first(true); step()
+    precondition(reads == 1)
+    identity = 0
+    first(true); first(true); step(); settle()
+    precondition(m.state == "absent" && reads == 2 && m.units.isEmpty)
+    identity = 11
+    first(true); step(); settle()
+    precondition(m.focus?.pct == 70 && reads == 3)
+    delay = true
+    m.refresh()
+    precondition(started.wait(timeout:.now()+2) == .success)
+    identity = 0
+    first(true); step()
+    precondition(m.busy && m.units.isEmpty && m.state == "absent")
+    release.signal(); settle()
+    precondition(m.state == "absent" && reads == 5)
+    identity = 12
+    first(true)
+    m.prepareForSleep()
+    first(true); step()
+    precondition(reads == 5)
+    m.resumeFromSleep(); settle()
+    precondition(reads == 6 && m.state == "ok" && registrations == 2)
+    identity = 13
+    first(true); step()
+    precondition(reads == 6)
+    events.last!(true); step(); settle()
+    precondition(reads == 7)
+    // Lost iterator, temporary registration failure, then working notification delivery again.
+    available = false
+    events.last!(false); step()
+    precondition(m.usingReceiverFallback && registrations == 3)
+    identity = 0
+    step(5.2); settle()
+    precondition(reads == 8 && m.state == "absent")
+    available = true
+    let regular = m.schedule()
+    regular.fire(); settle()
+    precondition(!m.usingReceiverFallback && registrations == 4 && reads == 9)
+    identity = 14
+    regular.fire(); settle() // deliberately missed arrival, reconciled at normal poll
+    precondition(m.state == "ok" && reads == 10)
+    m.stopMonitoring()
+    identity = 0
+    events.last!(true); step()
+    precondition(reads == 10)
+    print("PASS: USB event coalescing, mid-read detach, sleep, rearm, fallback, missed events and shutdown")
+}
+
+@MainActor private func testReconnect() {
+    let timeout: [String:Any] = ["state":"timeout","canReconnect":true]
+    let healthy: [String:Any] = ["state":"ok","tx":[["id":1,"model":"DJI Mic Mini 2","gauge":3,"charging":false]]]
+    var session: UInt64 = 42
+    var next = timeout
+    var idle = false, restored = true
+    var clock: TimeInterval = 0
+    var outcome = MBReconnectResult.restarted
+    var requests: [UInt64] = []
+    var usbEvent: ((Bool) -> Void)?
+    let m = Monitor(presence: { session }, read: { next }, observeReceiver: { event in
+        usbEvent = event
+        return NSObject()
+    }, receiverIdle: { idle }, reconnect: { id in
+        precondition(id == session && idle)
+        requests.append(id)
+        if outcome == .restarted {
+            session += 1
+            if restored { next = healthy }
+        }
+        return outcome
+    }, uptime: { clock })
+    m.previewOnly = true
+    func wait() {
+        let deadline = Date().addingTimeInterval(2)
+        while m.busy && Date() < deadline { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
+        precondition(!m.busy)
+    }
+    func read(manual: Bool = false) { m.refresh(manual: manual); wait() }
+
+    m.resumeFromSleep(); wait()
+    defer { m.stopMonitoring() }
+    precondition(m.recovery == .retrying && usbEvent != nil)
+    read(); read(manual: true)
+    usbEvent?(true) // unrelated notification must not interrupt an active mic
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    precondition(m.recovery == .waiting && requests.isEmpty)
+    idle = true
+    // No user action and no regular refresh timer. The idle check must resume recovery.
+    RunLoop.main.run(until:Date().addingTimeInterval(6))
+    wait()
+    usbEvent?(true); usbEvent?(true) // late notifications for the re-enumerated receiver
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    precondition(m.recovery == .none && m.focus?.pct == 70 && requests == [42])
+
+    next = timeout
+    read(); read()
+    precondition(m.recovery == .cooldown && requests.count == 1)
+    clock = 301
+    outcome = .inUse // A call started between the preflight and the final check.
+    read()
+    precondition(m.recovery == .waiting && requests == [42,43])
+    next = healthy
+    read()
+    precondition(m.recovery == .none && requests.count == 2)
+    next = timeout
+    read()
+    session = 44
+    read()
+    precondition(m.recovery == .retrying && requests.count == 2)
+    m.refresh()
+    m.prepareForSleep()
+    wait()
+    precondition(m.recovery == .none && requests.count == 2)
+    m.refresh(afterWake: true); wait()
+    outcome = .unavailable
+    read()
+    precondition(m.recovery == .failed && requests == [42,43,44])
+    clock += 600
+    read()
+    precondition(m.recovery == .failed && requests.count == 3)
+    m.refreshIfStale(now: Date().addingTimeInterval(600))
+    precondition(!m.busy)
+    outcome = .restarted
+    restored = false
+    read(manual: true)
+    precondition(m.recovery == .retrying && requests.count == 4)
+    read(); read()
+    precondition(m.recovery == .failed && requests.count == 4)
+    read(manual: true)
+    precondition(m.recovery == .cooldown && requests.count == 4)
+    clock += 31
+    restored = true
+    read()
+    precondition(m.recovery == .none && m.focus?.pct == 70 && requests == [42,43,44,44,45])
+    for state in ["absent","busy","unknown","unlinked","legacy","timeout"] {
+        next = ["state":state]
+        read(); read(manual: true)
+        precondition(m.recovery == .none && requests.count == 5)
+    }
+    print("PASS: idle resume, busy interlock, manual retry, cooldown, unplug, sleep and no reset loop")
 }
 
 @MainActor private func testDeviceNames() {
@@ -282,12 +478,22 @@ import UserNotifications
 }
 
 @MainActor func testUI() {
-    do { try testHistory() } catch { fatalError("History tests failed: \(error)") }
+    do {
+#if DEVELOPER_TRIAL
+        precondition(AppBuild.isTrial)
+        try testDiagnostics()
+#else
+        precondition(!AppBuild.isTrial)
+#endif
+        try testHistory()
+    } catch { fatalError("History tests failed: \(error)") }
     testDeviceNames()
     testBatteryDelivery()
     testNotificationRules()
     testPanelRefresh()
     testWakeRefresh()
+    testReceiverEvents()
+    testReconnect()
     let m=Monitor()
     m.previewOnly=true
 #if SPARKLE_PREVIEW
@@ -325,6 +531,7 @@ import UserNotifications
     let art = Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap { NSImage(contentsOf: $0) }
     precondition(art?.representations.contains { $0.pixelsWide == 1024 } == true)
     let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
+    precondition(AppBuild.version == (isTrial ? version + " · Trial" : version))
     precondition(version.range(of: #"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}\z"#, options:.regularExpression) != nil,
                  "Expected a MAJOR.MINOR.PATCH release version, got '\(version)'")
     precondition(Style.allCases == [.ring,.digits,.stack])
@@ -338,6 +545,8 @@ import UserNotifications
     precondition(NoticeAccess.target.query == (isTrial ? "id=local.micbar.phasetwo" : "id=local.micbar.djiusb"))
     precondition(NSWorkspace.shared.urlForApplication(toOpen:NoticeAccess.target) != nil)
     print("Notification link:",NoticeAccess.target)
+    precondition(SettingsAvailability.shared.visible)
+    precondition(SettingsAvailability.trialOnly(m.l).visible == AppBuild.isTrial)
     precondition(Monitor.refreshInterval(0) == 120 && Monitor.refreshInterval(999) == 120)
     for seconds in [30, 60, 120, 300] { precondition(Monitor.refreshInterval(seconds) == seconds) }
     for gauge in 0...7 {
@@ -449,7 +658,7 @@ private func unit(_ index: Int) -> TX {
     defer { history.finish(); try? FileManager.default.removeItem(at: directory) }
     history.start()
     let day = Calendar.current.startOfDay(for: Date())
-    for back in 1...28 where back % 5 != 0 {
+    for back in 0...28 where back == 0 || back % 5 != 0 {
         let start = day.addingTimeInterval(Double(-back * 86400 + 32400))
         let length = 20 + back * 7 % 16
         for i in 0...length {
@@ -495,6 +704,8 @@ private func unit(_ index: Int) -> TX {
         m.units = [m.units[0]]
         window.appearance = NSAppearance(named: .aqua)
         snapshot(suffix + "-Devices")
+        png(Home(m:m).padding(1).background(Color(nsColor:.windowBackgroundColor)),
+            file + suffix + "-Panel.png", 2)
         session.select(.notifications)
         snapshot(suffix + "-Notifications")
         m.units = samplePair()
@@ -510,7 +721,11 @@ private func unit(_ index: Int) -> TX {
         snapshot(suffix + "-History")
         window.setContentSize(NSSize(width: 690, height: 490))
         snapshot(suffix + "-HistoryNarrow")
+        session.historyNavigation.range = .today
+        snapshot(suffix + "-DayNarrow")
         window.setContentSize(SettingsWindow.initialSize)
+        snapshot(suffix + "-Day")
+        session.historyNavigation.range = .month
         m.style = .ring
         m.units = [unit(1)]
         window.appearance = NSAppearance(named: .aqua)
@@ -531,7 +746,125 @@ private func unit(_ index: Int) -> TX {
 
 // Use the same status item, popover, hosting controller and draw path as the app.
 // No live USB reads, permission prompts or defaults writes.
+@MainActor private func testRefreshGeometry() {
+    var time = Date().addingTimeInterval(-150)
+    let m = Monitor(presence: { 1 }, read: {
+        Thread.sleep(forTimeInterval:0.14)
+        return ["state":"ok", "tx":[["id":1,"model":"DJI Mic Mini 2","gauge":1,"charging":false]]]
+    }, readDate: { time })
+    m.previewOnly = true
+    m.interval = 120
+    m.language = .english
+    m.style = .ring
+    func step(_ delay:Double) { RunLoop.main.run(until:Date().addingTimeInterval(delay)) }
+    m.refresh(source:.launch)
+    step(0.3)
+    precondition(!m.busy && m.lastSuccess == time)
+    var panel: MenuPanel?
+    var heights: [CGFloat] = []
+    let host = NSHostingController(rootView: MenuContent(m:m) { h in
+        DispatchQueue.main.async { panel?.resizeContent(height:h) }
+    })
+    host.sizingOptions = []
+    let pop = MenuPanel(body:host.view)
+    panel = pop
+    let bar = NSWindow(contentRect:NSRect(x:500,y:NSScreen.main!.visibleFrame.maxY-22,width:32,height:22),
+                       styleMask:.borderless,backing:.buffered,defer:true)
+    bar.isReleasedWhenClosed = false
+    let anchor = NSButton(frame:bar.contentView!.bounds)
+    bar.contentView!.addSubview(anchor)
+    bar.orderFrontRegardless()
+    defer { pop.close(); bar.orderOut(nil); panel = nil }
+    let poll = m.schedule()
+    defer { poll.invalidate() }
+    poll.fireDate = Date().addingTimeInterval(19)
+    time = Date()
+    m.refreshIfStale(now:time)
+    precondition(m.busy)
+    pop.show(on:anchor, height:host.sizeThatFits(in:NSSize(width:Panel.width,height:1000)).height)
+    let start = pop.frame
+    func sample() {
+        for _ in 0..<32 {
+            step(0.012)
+            if heights.last != pop.frame.height { heights.append(pop.frame.height) }
+            precondition(pop.isVisible && abs(pop.frame.maxY-start.maxY) < 1)
+        }
+        precondition(!m.busy && m.lastSuccess == time)
+        precondition(abs(poll.fireDate.timeIntervalSince(time) - 120) < 0.1)
+    }
+    sample()
+    print("Panel heights on stale open and completion:", heights)
+    let auto = heights
+    heights = []
+    time = Date()
+    m.refresh(manual:true)
+    sample()
+    print("Panel heights on manual refresh:", heights)
+    precondition(auto.count == 1 && auto == heights)
+    print("PASS: stale and manual refresh keep panel size stable")
+}
+
+@MainActor private func testNicknameEditing() {
+    let m = Monitor(presence:{0}, read:{[:]})
+    m.previewOnly = true
+    let unit = samplePair()[0]
+    m.units = [unit]
+    m.rename(unit, to:"Audio 123")
+    let session = SettingsSession()
+    session.select(.devices)
+    let window = SettingsWindow(m:m, session:session)
+    window.presentWithoutSelectingButton()
+    defer { window.close() }
+    func step(_ t:Double=0.08) { RunLoop.main.run(until: Date().addingTimeInterval(t)) }
+    step(0.35)
+    func field(in view:NSView) -> NSTextField? {
+        if let text = view as? NSTextField, text.isEditable { return text }
+        for child in view.subviews { if let result = field(in:child) { return result } }
+        return nil
+    }
+    guard let text = field(in:window.contentView!) else { fatalError("Missing nickname field") }
+    text.selectText(nil)
+    step()
+    guard let editor = window.firstResponder as? NSTextView else { fatalError("Missing field editor") }
+    func key(_ chars:String,_ code:UInt16,_ flags:NSEvent.ModifierFlags = []) {
+        let event = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,
+                                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                                    context:nil,characters:chars,charactersIgnoringModifiers:chars,isARepeat:false,keyCode:code)!
+        if !window.performKeyEquivalent(with:event) { window.sendEvent(event) }
+        step()
+    }
+    precondition(editor.string == "Audio 123")
+    editor.setSelectedRange(NSRange(location:9,length:0))
+    key("\u{7f}",51)
+    precondition(editor.string == "Audio 12" && m.name(unit) == editor.string)
+    key("a",0,.command)
+    precondition(editor.selectedRange() == NSRange(location:0,length:8))
+    editor.setSelectedRange(NSRange(location:1,length:0))
+    key("a",0,.control)
+    precondition(editor.selectedRange() == NSRange(location:0,length:8))
+    key("\u{7f}",51)
+    precondition(editor.string.isEmpty && m.name(unit) == m.l.model(unit))
+    editor.insertText("测试🎙️", replacementRange:NSRange(location:NSNotFound,length:0))
+    step()
+    key("\u{7f}",51)
+    precondition(editor.string == "测试")
+    editor.setSelectedRange(NSRange(location:0,length:0))
+    key("\u{f728}",117,.function)
+    precondition(editor.string == "试" && m.name(unit) == editor.string)
+    key("z",6,.command)
+    precondition(editor.string == "测试" && m.name(unit) == editor.string)
+    key("Z",6,[.command,.shift])
+    precondition(editor.string == "试" && m.name(unit) == editor.string)
+    key("z",6,.command)
+    window.makeFirstResponder(nil)
+    step()
+    precondition(text.stringValue == "测试" && m.name(unit) == text.stringValue)
+    print("PASS: nickname select all (Cmd/Ctrl), delete both ways, emoji, undo/redo and synchronized name")
+}
+
 @MainActor func testAnchor(){
+    testNicknameEditing()
+    testRefreshGeometry()
     let delegate=Delegate()
     let m=delegate.m
     m.previewOnly=true
@@ -552,6 +885,7 @@ private func unit(_ index: Int) -> TX {
     precondition(delegate.buttonReady)
     step(0.2)
     let button=delegate.item.button!
+    precondition((button.toolTip?.hasPrefix("MicPulsar Trial\n") == true) == AppBuild.isTrial)
     precondition(button.action == #selector(Delegate.toggle) && button.image != nil)
     // AppKit can give the status item a zero-height window while the bar is hidden.
     let simulated=button.window?.frame.height==0

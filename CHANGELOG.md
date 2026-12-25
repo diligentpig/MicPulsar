@@ -2,6 +2,14 @@
 
 [中文](CHANGELOG.zh-CN.md)
 
+## 1.5.0
+
+- Open Battery History from the menu bar to see daily totals. Select a day to see when each microphone ran on battery or charged, and what changed between periods.
+- History starts with the first valid reading for each recognized transmitter. Readings and serial numbers stay on your Mac. MicPulsar does not capture audio. Export and import backups in Manage Data.
+- Give each transmitter a nickname, set a low battery threshold and get a notification when charging reaches the highest level.
+- USB connection changes now update the panel promptly. Opening the panel reuses recent readings and keeps the layout steady during refresh.
+- If battery readings stall after wake, MicPulsar retries automatically. On supported receivers it can briefly reconnect USB once it confirms the microphone is idle. This may change your default audio input.
+
 ## 1.4.0
 
 - Check battery levels in a compact panel. Click the gear to open a separate window with General, Appearance and About.

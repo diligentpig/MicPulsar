@@ -3,6 +3,7 @@ import SQLite3
 
 // Always exercise the real SQLite schema in an isolated temporary directory.
 @MainActor func testHistory() throws {
+    testHistoryDays()
     let fm = FileManager.default
     let dir = fm.temporaryDirectory.appendingPathComponent("MicPulsar-Test-" + UUID().uuidString)
     defer { try? fm.removeItem(at: dir) }
@@ -506,4 +507,107 @@ private func testHistoryMigration(_ dir: URL, _ key: String) throws {
         precondition(rows.count == 1 && rows[0].samples == count && rows[0].duration == 3600)
     }
     print("PASS: timed history vs every poll, dual mics, both charge transitions, hidden gaps, invalid readings, sleep, quit, live detail, backup, 4 cadences")
+}
+
+#if DEVELOPER_TRIAL
+@MainActor func testDiagnostics() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("MicPulsar-Logs-" + UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let d = Diagnostics(folder: root)
+    d.record(.launch)
+    d.flush()
+    precondition(!fm.fileExists(atPath: root.path))
+    let now = Date()
+    d.setEnabled(true)
+    d.flush()
+    try Data().write(to: root.appendingPathComponent("MicPulsar-2001-01-01.log"))
+    try Data().write(to: root.appendingPathComponent("unrelated.log"))
+    d.reading("SAMPLE0000000A", readable: false, session: 12345, trigger: .launch, ms: 10)
+    d.reading("timeout", readable: false, session: 12345, trigger: .wake, ms: 4000)
+    d.reconnect(.inUse, session: 12345, manual: false)
+    d.reconnect(.restarted, session: 12345, manual: false, at: now)
+    d.reading("ok", readable: true, session: 12345, trigger: .reconnect, ms: 10)
+    d.reading("unlinked", readable: false, session: 12346, trigger: .reconnect, ms: 10)
+    d.reading("ok", readable: false, session: 12346, trigger: .reconnect, ms: 10)
+    precondition(d.lastAuto == nil)
+    d.reading("ok", readable: true, session: 12346, trigger: .retry, ms: 10, at: now.addingTimeInterval(3))
+    precondition(d.lastAuto == now.addingTimeInterval(3))
+    d.reconnect(.restarted, session: 12346, manual: true, at: now)
+    d.reading("ok", readable: true, session: 12347, trigger: .manual, ms: 10, at: now.addingTimeInterval(5))
+    d.reconnect(.restarted, session: 12347, manual: false, at: now)
+    d.reading("ok", readable: true, session: 12348, trigger: .scheduled, ms: 10, at: now.addingTimeInterval(90))
+    precondition(d.lastAuto == now.addingTimeInterval(3))
+    d.setEnabled(false)
+    d.record(.sleep)
+    d.flush()
+    let files = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+    precondition(files.contains { $0.lastPathComponent == "unrelated.log" })
+    precondition(!files.contains { $0.lastPathComponent == "MicPulsar-2001-01-01.log" })
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let events = try files.flatMap { file -> [Diagnostics.Entry] in
+        let text = try String(contentsOf: file, encoding: .utf8)
+        precondition(!text.contains("SAMPLE0000000A") && !text.contains("12345,"))
+        return try text.split(separator:"\n").map { try decoder.decode(Diagnostics.Entry.self, from: Data($0.utf8)) }
+    }
+    precondition(events.filter { $0.event == .batteryRestored && $0.manual == false }.count == 1)
+    precondition(events.filter { $0.event == .batteryRestored && $0.manual == true }.count == 1)
+    precondition(events.contains { $0.event == .verificationExpired })
+    precondition(!events.contains { $0.event == .sleep })
+    print("PASS: local log privacy, retention, disable, manual vs automatic recovery and verified post-reset readings")
+}
+#endif
+
+private func testHistoryDays() {
+    var utc = Calendar(identifier: .gregorian)
+    utc.timeZone = TimeZone(secondsFromGMT: 0)!
+    let date = Date(timeIntervalSince1970: 1_735_689_600)
+    func row(_ i: Int64, _ start: Double, _ end: Double, _ reason: String?,
+             _ kind: HistorySession.Kind = .usage, _ level: Int = 70) -> HistorySession {
+        HistorySession(id: i, kind: kind, start: date.addingTimeInterval(start), end: date.addingTimeInterval(end),
+                       first: level, last: level, samples: start == end ? 1 : 2, reason: reason)
+    }
+    let rows = [row(1,-150,60,"quit"), row(2,80,120,"timeout"), row(3,240,300,"unlinked"),
+                row(4,330,350,"changed"), row(5,355,395,"quit",.charging), row(6,400,420,"changed",.charging,85),
+                row(7,425,500,"restart"), row(8,520,530,"busy",.usage,85), row(9,651,660,"sleep"),
+                row(10,665,685,"absent"), row(11,700,700,"quit"), row(12,850,850,nil)]
+    let report = HistoryAnalysis(rows.reversed(),range:.week,now:date,calendar:utc)
+    let days = report.days(in:report.span)
+    precondition(days.count == 2 && days[1].usage == 150 && days[1].periods[0].levels == nil)
+    let today = days[0]
+    precondition(today.periods.map { $0.parts.map(\.id) } == [[12],[10],[9],[8],[7],[5,6],[4],[1,2,3]])
+    precondition(today.periods.last!.duration == 160 && today.periods.first!.live)
+    precondition(today.charging == 60 && today.usage == report.bins.last!.usage.duration)
+    precondition(today.usage + days[1].usage == report.total(.usage).duration)
+    let single = HistoryAnalysis(rows,range:.today,now:date,calendar:utc)
+    precondition(single.days(in:single.span) == [today])
+    let rise = HistoryAnalysis([row(13,-100,20,"reconnected",.rise)],range:.week,now:date,calendar:utc)
+    precondition(rise.days(in:rise.span).map(\.id) == [date] && rise.total(.charging).duration == 0)
+    let zh = Labels(zh:true), en = Labels(zh:false)
+    precondition(days[1].periods[0].endLabel(zh) == "延续至次日")
+    precondition(today.periods.last!.startLabel(zh) == "从前一天延续")
+    precondition(today.periods[6].startLabel(zh) == "发射器恢复连接")
+    precondition(today.periods[6].endLabel(en) == today.periods[5].startLabel(en))
+    precondition(today.periods[5].endLabel(zh) == today.periods[4].startLabel(zh))
+    precondition(today.periods[1].startLabel(zh) == "Mac 唤醒后")
+    // A quit and a single-sample last read preceded the real USB disconnect.
+    let usb = HistoryAnalysis([row(15,-300,-120,"unlinked"), row(16,60,300,"quit"),
+                               row(17,402,402,"absent"), row(18,402,480,"reconnected",.rise),
+                               row(19,480,720,nil)],range:.today,now:date,calendar:utc)
+    let periods = usb.days(in:usb.span)[0].periods.filter { $0.kind != .rise }
+    precondition(periods.count == 2 && periods[1].duration == 240)
+    precondition(periods[1].startLabel(zh) == "发射器恢复连接" && periods[1].endLabel(zh) == "USB 接收器断开")
+    precondition(periods[0].startLabel(en) == "USB receiver reconnected" && periods[0].endLabel(zh) == "进行中")
+    let imported = HistoryDay(span:single.span,rows:[row(20,40,80,"imported")]).periods[0]
+    precondition(imported.startLabel(zh) == "开始记录" && imported.endLabel(en) == "Last reading")
+    print("PASS: period reasons, USB replug, unknown history, intervening rise, short quit and midnight")
+    var pacific = utc
+    pacific.timeZone = TimeZone(identifier:"America/Los_Angeles")!
+    let boundary = pacific.date(from:DateComponents(year:2026,month:3,day:8))!
+    let offset = boundary.timeIntervalSince(date)
+    let dst = HistoryAnalysis([row(14,offset,offset+86400,"quit")],range:.week,
+                              now:boundary.addingTimeInterval(86400),calendar:pacific)
+    precondition(dst.days(in:dst.span).map(\.usage) == [3600,23*3600])
+    print("PASS: daily summaries, short interruptions, disconnects, charge transitions, midnight and DST")
 }

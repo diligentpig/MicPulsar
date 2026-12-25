@@ -19,9 +19,32 @@ The build produces an ad hoc signed app in `build/MicPulsar.app`. The bundle ide
 
 The test script runs the Objective-C parser suite, simulates a wake during a read, checks localized SwiftUI layouts and menu bar images, then opens a test panel to check toggle actions, panel geometry and the rendered arrow position. It uses sample data. If AppKit gives the status item a zero-height window, the test reports simulated menu bar placement and anchors the real panel to a button in a resizable test window. For the parser alone, run `bash scripts/test.sh --parser-only` without building the app first.
 
+### Panel refresh
+
+Use the selected polling interval as the lifetime of a complete healthy reading. While the USB session is unchanged, suppress panel requests during a read and within five seconds of an attempt. Recovery failures still allow explicit retries. A complete on-demand read moves the next regular poll one interval past completion. Sleep, wake, USB changes and recovery retries retain their own triggers.
+
+### Receiver events
+
+Register IOKit first-match and termination notifications for each supported vendor interface before the initial snapshot. Drain each iterator to arm it and rearm after delivery. Coalesce notices over 80 ms, then compare the live registry session. A changed session clears the old display and ends the old history segment. No concurrent USB read is started during an existing read or reset. Its completion checks the session again. A newly enumerated receiver can need one delayed retry before its reports stabilize. A timeout still follows the existing idle and reset limits.
+
+Reinstall subscriptions on wake. Registration failure enables a temporary four-second registry check. Retry subscriptions at the next scheduled poll or wake. A separate short-lived timer can check notification permission for up to three minutes after a request. Wireless transmitter link changes are detected through receiver reports, independently of USB interface notifications.
+
+With developer logging on, look for `usbSubscribed`, then `usbEvent`, an attachment or detachment and a read with trigger `usb`. A fallback check uses trigger `fallback`. Verify a real detach and attach without panel clicks, a fresh valid gauge, and no unintended reset. An initial successful subscription alone does not verify event delivery.
+
+Keep the last reading time in the layout across the refresh. The anchor test uses a simulated old reading and an imminent scheduled poll to check the window height and the next poll time for both panel and manual reads.
+
 ### Check menu bar startup on multiple displays
 
-For local acceptance builds, run `bash build.sh build/trial`, `bash scripts/test.sh build/trial` and `bash scripts/package-trial.sh`. Use `/Applications/MicPulsar Trial.app` for every iteration. Keep the historical trial identifier `local.micbar.phasetwo` unchanged to preserve settings and menu bar placement. Leave the release app in place.
+After the standard tests, build and test the private Trial separately to exercise file logging and recovery verification.
+
+```sh
+bash scripts/package-trial.sh
+trial="build/trial/MicPulsar Trial.app/Contents/MacOS/MicPulsar"
+"$trial" --test-ui
+"$trial" --test-anchor
+```
+
+Use `/Applications/MicPulsar Trial.app` for every iteration. Keep the historical trial identifier `local.micbar.phasetwo` unchanged to preserve settings and menu bar placement. Leave the release app in place.
 
 On macOS 27.3, accessing `NSStatusItem.button` immediately can trigger a recursive AppKit layout while the system creates per-display snapshots. This also occurred in a minimal status item with no panel. The app waits 250 ms before the first button access on macOS 27 and later. USB polling starts immediately. This is a timing workaround and should be rechecked on new macOS versions.
 
@@ -73,11 +96,34 @@ This example shows one transmitter at approximately 70%.
 | `legacy` | Only legacy reports were recognized. Check receiver firmware. |
 | `unknown` | The USB pipe was unavailable or a stable reading could not be decoded. |
 
-For a sleep or reconnect issue, the Receiver log records status transitions, wake reads and USB session changes. It omits device identifiers, model names and battery levels. A persistent `timeout` while audio works can indicate a silent status interface. Wait for recording or calls to finish before reconnecting the USB receiver.
+When developer Trial diagnostics are enabled, the Receiver log records status transitions, wake reads, USB session changes and reconnect results. It omits device identifiers, model names and battery levels.
+
+On a 0x4011 receiver after a Mac restart, the audio input worked while endpoint 0x86 repeatedly returned zero bytes. Longer reads, changing buffer sizes, clearing the endpoint and reselecting alternate setting 0 on interface 6 did not restore reports. A single [USB device reset](https://developer.apple.com/documentation/iousbhost/iousbhostdevice/reset%28%29) re-enumerated the receiver and restored reports. This observation does not distinguish host driver behavior from firmware behavior.
+
+The app retries a silent 0x4011 read after three seconds, including at login and on wake. Two consecutive timeouts in one session allow automatic recovery. A normal report, including `unlinked`, cancels recovery. Busy, unsupported, malformed and absent devices cannot trigger a reset. The public `--read` path remains passive.
+
+Before the second read, check that exactly one matching USB audio device is idle. While activity is detected or unknown, check Core Audio again every five seconds. Once idle, read battery data again before reconnecting. Recheck audio activity before opening the USB device and immediately before resetting it. Resolve the parent of the same interface registry entry and never seize the device. A reset briefly disconnects the device and may change the default audio input.
+
+Allow one automatic attempt per continuous outage and at least five minutes between automatic resets. Only an `ok` or `unlinked` report ends the outage, so re-enumeration alone cannot create a reset loop. Explicit refresh can retry after 30 seconds and uses the same idle checks. An early retry waits for the remaining cooldown. These limits are in memory. The test suite injects simulated activity, time and reconnect results. For a hardware check, verify a new USB session, a fresh reading and the default input. Trial builds show “Trial” in the panel, menu bar tooltip and About.
 
 ```sh
 /usr/bin/log show --last 2h --style compact --predicate 'subsystem == "local.micbar.djiusb" AND category == "Receiver"'
 ```
+
+### Review local diagnostics
+
+Only the private developer Trial includes the file writer and Settings → General → Local diagnostics. The packaging script builds with `--developer-trial` and `DEVELOPER_TRIAL`. The app also checks the Trial bundle identifier. Do not distribute this build. Standard and Sparkle builds omit this feature. Automatic recovery and battery history work independently in all builds.
+
+For a Trial-only settings section use `SettingsGroup(..., availability: .trialOnly(l))`. For a shared section mark only the specific `SettingsRow` with that argument. Keep implementation code for private features inside `#if DEVELOPER_TRIAL`. Each availability marker controls both visibility and its localized badge.
+
+Developer logging defaults to on. It writes newline-delimited JSON to `~/Library/Logs/local.micbar.phasetwo/MicPulsar-YYYY-MM-DD.log`. Files rotate on write at 14 days or 8 MiB. Filenames use local dates, timestamps use UTC. A random run tag groups events within a launch. Turning it off stops new writes and clears the last recovery indicator. Existing files can be removed manually. No audio, serials, nicknames or battery levels are logged. There is no upload or reporting mechanism.
+
+Run `python3 scripts/review-diagnostics.py --days 3` locally. Check the switch and the observation window before drawing conclusions. Never commit logs or the history database.
+
+- Compare read triggers and states with sleep, wake, stale reads and storage failures. `recoveredWithoutReset` means a fresh battery reading arrived without an accepted USB reset.
+- A `reconnectRequested` may be blocked by a last-minute activity check. A `reconnectAccepted` means macOS accepted a reset request. Only `batteryRestored` confirms a usable gauge on a new USB session within 60 seconds. Its `ms` field is the delay since acceptance. The `manual` flag separates explicit retries from automatic ones.
+- `reportsOnly` records an intermediate status report without verified recovery. A missing, interrupted or expired verification is inconclusive. Check subsequent reads and session changes. Do not infer a successful fix from a quiet log.
+- Reproduce observed defects with isolated fixtures, add regression tests, and rerun standard and Trial tests. Keep the operating microphone connected during investigation.
 
 ## How a reading reaches the menu bar
 
@@ -106,7 +152,7 @@ Keep the latest successful poll per transmitter in memory. For stable readings t
 
 Only successive readings in the same state contribute time. Measure continuity between consecutive polls even when a poll does not trigger a write. A gap longer than 1.5 times the refresh interval plus five seconds closes the previous session at its last confirmed sample. Explicit failures, pauses, sleep, session changes and restarts also end a session. Cross-midnight sessions keep one identity. Split at calendar day boundaries when calculating totals. A `rise` row represents two readings separated by a disconnect. Exclude these rows from all duration and charge counts.
 
-The UI uses half-open local calendar ranges. Single readings remain inspectable but add no duration or session count. The chart and the list both clip durations to the selected interval. Drill-down changes the range. Selecting a bar narrows the list without changing the overall totals.
+The UI uses half-open local calendar ranges. Multi-day lists show daily totals. Selecting a date opens that day’s curve and periods. Short interruptions (quit, restart, timeout, busy or unknown) of up to 120 seconds can join adjacent periods of the same type when the battery direction is consistent. Exclude unobserved time, preserve separate curve segments, and keep explicit disconnects, sleep and charging transitions separate. Closed single readings add no duration and do not appear as standalone periods. Raw samples and interruption reasons stay in storage and backups. Runtime medians still use complete original sessions.
 
 JSON version 3 uses `format: MicPulsar`, a `names` dictionary indexed by device key and a `devices` array. Each device holds its hashed key, model, session records with ordered raw readings and gap markers. Timestamps are UTC Unix milliseconds. Omitted optional values are unknown. The export omits SQLite row IDs. The loader validates the version, key format, battery levels, chronology and endpoints before preview. At confirmation it rechecks conflicts inside a SQLite transaction. Imported active sessions become closed snapshots. Existing local names win.
 
@@ -133,7 +179,7 @@ bash scripts/test.sh build/preview
 
 The preview uses an ad hoc signature with a Debug library validation exception. Do not use this exception for a production build. The app verifies both the signed feed and the ZIP using the embedded public key. The preview mirrors the semantic version into both bundle version fields. Automatic checks default to on. Automatic downloads default to off. Users can change both in Settings → General → Software Update. The standard Sparkle driver reports byte counts during interactive downloads. When a background transfer has no byte counts, the view shows indeterminate progress. Local forks should use their own app identifier, signing key and feed before distribution.
 
-For a local trial before the localized feeds are published, use `MIC_PULSAR_LOCAL_TRIAL=1 bash build.sh build/trial --sparkle-preview`. Only the trial checks for the selected feed with an HTTP HEAD request and uses the original signed feed until it sees a successful response. Do not distribute trial builds.
+The localized feeds have been available since 1.4.0. Each update check resolves the current language directly. For a private Trial use `bash scripts/package-trial.sh` in its separate build directory. Do not distribute trial builds.
 
 See the [isolated Sparkle lab](SparkleLab.md) to exercise replacement, relaunch and rejection of a modified ZIP with disposable test keys.
 

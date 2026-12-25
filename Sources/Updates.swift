@@ -105,39 +105,11 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate, @preconcurr
             labels("appcast.zh.xml", "appcast.en.xml"))
     }
 
-    // Before the first localized release the public repository only contains
-    // appcast.xml. Local trials can use it while the other URLs are unavailable.
-    private let isTrial = Bundle.main.object(forInfoDictionaryKey: "MPLocalTrial") as? Bool == true
-    private var published = Set<URL>()
-    private var pending = Set<URL>()
-
     func feedURLString(for updater: SPUUpdater) -> String? {
         guard let monitor = (NSApp.delegate as? Delegate)?.m,
               let raw = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
               let base = URL(string: raw), base.lastPathComponent == "appcast.xml" else { return nil }
-        let feed = Self.notesFeed(base, labels: monitor.l)
-        if isTrial && !published.contains(feed) { return nil }
-        return feed.absoluteString
-    }
-
-    private func discoverFeed() {
-        guard isTrial, let monitor = (NSApp.delegate as? Delegate)?.m,
-              let raw = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
-              let base = URL(string: raw) else { return }
-        let feed = Self.notesFeed(base, labels: monitor.l)
-        guard !published.contains(feed), pending.insert(feed).inserted else { return }
-        // A HEAD response only selects the URL. Sparkle still verifies both signatures.
-        Task {
-            defer { pending.remove(feed) }
-            var request = URLRequest(url: feed, timeoutInterval: 5)
-            request.httpMethod = "HEAD"
-            if let (_, response) = try? await URLSession.shared.data(for: request),
-               (response as? HTTPURLResponse)?.statusCode == 200 { published.insert(feed) }
-        }
-    }
-
-    func languageChanged() {
-        if checks { discoverFeed() }
+        return Self.notesFeed(base, labels: monitor.l).absoluteString
     }
 
     func start() {
@@ -149,14 +121,12 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate, @preconcurr
         }
         checks = updater.automaticallyChecksForUpdates
         downloads = updater.automaticallyDownloadsUpdates
-        if checks { discoverFeed() }
     }
 
     func setChecks(_ value: Bool) {
         if !value { setDownloads(false) }
         updater.automaticallyChecksForUpdates = value
         checks = updater.automaticallyChecksForUpdates
-        if checks { discoverFeed() }
         if checks && updater.canCheckForUpdates { updater.checkForUpdatesInBackground() }
     }
 
@@ -169,7 +139,7 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate, @preconcurr
         (NSApp.delegate as? Delegate)?.pop?.close()
         NSApp.activate(ignoringOtherApps: true)
         if let install { install() }
-        else { discoverFeed(); updater.checkForUpdates() }
+        else { updater.checkForUpdates() }
     }
 
     // Use the menu indicator for scheduled checks. Keep the standard Sparkle

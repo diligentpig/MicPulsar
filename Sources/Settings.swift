@@ -38,6 +38,7 @@ enum SettingsPage: CaseIterable {
 }
 
 final class SettingsSession: ObservableObject {
+    let historyNavigation = HistoryNavigation()
     @Published var page: SettingsPage = .general
     @Published private var selectedKey: String?
     @Published private var selectedSlot: Int?
@@ -89,6 +90,8 @@ final class SettingsSession: ObservableObject {
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown { clearButtonFocus() }
+        // Control-only keys may bypass performKeyEquivalent and go straight to keyDown.
+        if event.type == .keyDown, handleEditingKey(event) { return }
         super.sendEvent(event)
     }
 
@@ -98,7 +101,38 @@ final class SettingsSession: ObservableObject {
             performClose(nil)
             return true
         }
+        if handleEditingKey(event) { return true }
         return super.performKeyEquivalent(with: event)
+    }
+
+    // This menu bar app has no Edit menu to route shortcuts to the field editor.
+    // Keep deletion, navigation and input method composition native.
+    private func handleEditingKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, let editor = firstResponder as? NSTextView,
+              editor.isFieldEditor, editor.isEditable, !editor.hasMarkedText() else { return false }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if flags == .control && (key == "a" || key == "\u{1}") {
+            editor.selectAll(nil)
+            return true
+        }
+        if key == "z", flags == .command || flags == [.command, .shift] {
+            let before = editor.string
+            if flags.contains(.shift) { editor.undoManager?.redo() }
+            else { editor.undoManager?.undo() }
+            // Undo can update the field editor without notifying the SwiftUI binding.
+            if before != editor.string { editor.didChangeText() }
+            return true
+        }
+        guard flags == .command else { return false }
+        switch key {
+        case "a": editor.selectAll(nil)
+        case "c": editor.copy(nil)
+        case "x": editor.cut(nil)
+        case "v": editor.paste(nil)
+        default: return false
+        }
+        return true
     }
 }
 
@@ -194,9 +228,6 @@ struct SettingsView: View {
             }
         }
         .background(dark ? Color(white: 0.145) : Color(red: 0.965, green: 0.965, blue: 0.973))
-#if SPARKLE_PREVIEW
-        .onChange(of: l.zh) { _, _ in Updates.shared.languageChanged() }
-#endif
         .allowsHitTesting(!session.zoom).accessibilityHidden(session.zoom)
         .overlay {
             if session.zoom {
@@ -215,20 +246,58 @@ struct SettingsView: View {
     }
 }
 
+// Apply to the whole group OR to individual rows in a shared group.
+enum SettingsAvailability {
+    case shared
+    case trialOnly(Labels)
+
+    var visible: Bool {
+        switch self {
+        case .shared: return true
+        case .trialOnly:
+#if DEVELOPER_TRIAL
+            return AppBuild.isTrial
+#else
+            return false
+#endif
+        }
+    }
+
+    @ViewBuilder var badge: some View {
+#if DEVELOPER_TRIAL
+        if case let .trialOnly(l) = self, visible {
+            Text(l("仅 Trial", "Trial only"))
+                .font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Color.accentColor.opacity(0.12), in: Capsule()).fixedSize()
+                .help(l("仅开发者 Trial 版本提供此功能。", "Available only in the developer Trial build."))
+        }
+#else
+        EmptyView()
+#endif
+    }
+}
+
 struct SettingsGroup<Content: View>: View {
     let title: String
     var compact = false
+    var availability: SettingsAvailability = .shared
     @ViewBuilder var content: () -> Content
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 5 : 7) {
-            Text(title).font(.system(size: 13.5, weight: .semibold))
-            VStack(spacing: 0) { content() }
-                .padding(.horizontal, 15)
-                .background(scheme == .dark ? Color(white: 0.19) : .white,
-                            in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.10)))
+        if availability.visible {
+            VStack(alignment: .leading, spacing: compact ? 5 : 7) {
+                HStack(spacing: 7) {
+                    Text(title).font(.system(size: 13.5, weight: .semibold))
+                    availability.badge
+                }
+                VStack(spacing: 0) { content() }
+                    .padding(.horizontal, 15)
+                    .background(scheme == .dark ? Color(white: 0.19) : .white,
+                                in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.10)))
+            }
         }
     }
 }
@@ -253,11 +322,17 @@ struct SettingsSwitch: View {
 
 struct SettingsRow<Content: View>: View {
     let compact: Bool
+    var availability: SettingsAvailability = .shared
     @ViewBuilder var content: () -> Content
     var body: some View {
-        HStack(spacing: 12) { content() }
+        if availability.visible {
+            HStack(spacing: 12) {
+                availability.badge
+                content()
+            }
             .padding(.vertical, compact ? 5 : 8)
             .frame(maxWidth: .infinity, minHeight: compact ? 35 : 40)
+        }
     }
 }
 
@@ -307,8 +382,8 @@ private struct GeneralSettings: View {
                     }
                 }
             }
-            Text(l("打开面板时，如果电量数据已超过 60 秒，会自动刷新。",
-                   "Opening the panel refreshes battery readings older than 60 seconds."))
+            Text(l("打开面板时，间隔内的有效读数会直接显示。点 ↻ 可随时刷新。",
+                   "Opening the panel reuses valid readings within this interval. Click ↻ to refresh now."))
                 .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             SettingsGroup(title: l("启动与显示", "Startup and display"), compact: compact) {
                 SettingsRow(compact: compact) {
@@ -335,6 +410,9 @@ private struct GeneralSettings: View {
 #if SPARKLE_PREVIEW
             UpdateControls(l: l, compact: compact)
 #endif
+#if DEVELOPER_TRIAL
+            if AppBuild.isTrial { DiagnosticSettings(diagnostics: m.diagnostics, l: l, compact: compact) }
+#endif
             if ["login", "move"].contains(m.info) {
                 Text(l.info(m.info)).foregroundStyle(.secondary).font(.callout)
             }
@@ -343,6 +421,46 @@ private struct GeneralSettings: View {
         .font(.system(size: 13))
     }
 }
+
+#if DEVELOPER_TRIAL
+private struct DiagnosticSettings: View {
+    @ObservedObject var diagnostics: Diagnostics
+    let l: Labels
+    let compact: Bool
+
+    var body: some View {
+        SettingsGroup(title: l("本机诊断", "Local diagnostics"), compact: compact, availability: .trialOnly(l)) {
+            SettingsRow(compact: compact) {
+                SettingsSwitch(l("保存诊断日志", "Save diagnostic logs"),
+                               isOn: Binding(get: { diagnostics.enabled }, set: diagnostics.setEnabled))
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                if diagnostics.enabled {
+                    if let date = diagnostics.lastAuto {
+                        Text(l("上次自动重连后读到电量", "Last verified automatic recovery") + " · " +
+                             date.formatted(date: .abbreviated, time: .standard))
+                    } else {
+                        Text(l("尚无已验证的自动重连记录", "No verified automatic recovery yet"))
+                    }
+                    if diagnostics.failed {
+                        Text(l("无法写入诊断日志，请检查磁盘空间和权限。", "Couldn’t save logs. Check free space and permissions.")).foregroundStyle(.orange)
+                    }
+                }
+                Text(l("仅在本机记录读取与重连事件，保留近 14 天。不含音频、序列号或电量数值。关闭后停止写入，已有文件保留。",
+                       "Read and recovery events stay on this Mac for up to 14 days. No audio, serials or battery levels. Turning this off stops logging and keeps existing files."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button(l("打开日志文件夹", "Open Log Folder")) {
+                    diagnostics.flush()
+                    NSWorkspace.shared.open(diagnostics.folder)
+                }.buttonStyle(.link)
+                    .disabled(!diagnostics.enabled && !FileManager.default.fileExists(atPath: diagnostics.folder.path))
+            }.padding(.vertical, 9).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+#endif
 
 private struct AboutSettings: View {
     let l: Labels
@@ -365,7 +483,7 @@ private struct AboutSettings: View {
                 .help(l("点击放大", "Click to enlarge"))
             Text(l.product).font(.system(size: 22, weight: .bold, design: .rounded))
             Text(l.alternateName).font(.system(size: 14)).foregroundStyle(.secondary)
-            Text(l("版本 ", "Version ") + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+            Text(l("版本 ", "Version ") + AppBuild.version)
                 .foregroundStyle(.secondary).padding(.top, 4)
             Text("diligentpig & Codex").padding(.top, 5)
             SettingsGroup(title: l("电量为什么是估算值？", "Why is the percentage an estimate?")) {

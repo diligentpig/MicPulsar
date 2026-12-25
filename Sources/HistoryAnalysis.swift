@@ -2,9 +2,10 @@ import Foundation
 import SwiftUI
 
 enum HistoryRange: Int, CaseIterable {
-    case week = 7, month = 30, year = 365, all = 0
+    case today = 1, week = 7, month = 30, year = 365, all = 0
     func name(_ l: Labels) -> String {
         switch self {
+        case .today: return l("今天", "Today")
         case .week: return l("近 7 天", "7 days")
         case .month: return l("近 30 天", "30 days")
         case .year: return l("近一年", "1 year")
@@ -87,6 +88,7 @@ struct HistoryAnalysis {
     let bins: [Bin]
     let sessions: [HistorySession]
     let calendar: Calendar
+    private let preceding: HistorySession?
     private let usage: Total
     private let charging: Total
     func total(_ metric: Kind) -> Total { metric == .usage ? usage : charging }
@@ -133,6 +135,8 @@ struct HistoryAnalysis {
         }
         let selected = rows.filter { $0.included(in: period) }
         sessions = selected
+        preceding = rows.lazy.filter { $0.kind != .rise && $0.start < period.start && $0.end <= period.start }
+            .max { ($0.end, $0.id) < ($1.end, $1.id) }
         var use = Total(), charge = Total()
         for row in selected {
             // Count a session once for the range, even if it spans several bars.
@@ -183,6 +187,131 @@ struct HistoryAnalysis {
     }
 }
 
+// Presentation only. Store sessions and the samples used for backup and runtime
+// estimates stay intact. Build periods before filtering so charging always breaks usage.
+struct HistoryPeriod: Identifiable, Equatable {
+    let span: DateInterval
+    var parts: [HistorySession]
+    var id: Int64 { parts[0].id }
+    var kind: HistorySession.Kind { parts[0].kind }
+    var start: Date { max(span.start, parts[0].start) }
+    var end: Date { min(span.end, parts.last!.end) }
+    var duration: Double { parts.reduce(0) { $0 + $1.seconds(in: span) } }
+    var live: Bool { parts.last!.reason == nil && parts.last!.end < span.end }
+    var levels: String? {
+        guard let a = parts.first, let b = parts.last, a.start >= span.start, b.end <= span.end else { return nil }
+        return a.first == b.last ? "≈\(a.first)%" : "≈\(a.first)% → ≈\(b.last)%"
+    }
+    // Only the end reason is stored. Describe the observed transition, never
+    // infer a physical unplug, a power button press or the exact event time.
+    let previousReason: String?
+    func startLabel(_ l: Labels) -> String {
+        if parts[0].start < span.start { return l("从前一天延续", "From previous day") }
+        switch previousReason {
+        case "absent": return l("USB 接收器恢复连接", "USB receiver reconnected")
+        case "receiverChanged": return l("USB 接收器已连接", "USB receiver connected")
+        case "unlinked", "disconnected": return l("发射器恢复连接", "Transmitter reconnected")
+        case "changed": return kind == .usage ? l("充电结束", "Charging stopped") : l("开始充电", "Charging started")
+        case "sleep": return l("Mac 唤醒后", "After wake")
+        case "quit", "restart": return l("应用重新启动后", "After app restart")
+        case "busy", "timeout", "unknown", "gauge", "gap", "identity", "storage":
+            return l("恢复读取", "Readings resumed")
+        default: return l("开始记录", "First reading")
+        }
+    }
+
+    func endLabel(_ l: Labels) -> String {
+        let last = parts[parts.count - 1]
+        if last.end > span.end || (last.end == span.end && last.reason == nil) {
+            return l("延续至次日", "Into next day")
+        }
+        switch last.reason {
+        case nil: return l("进行中", "In progress")
+        case "absent": return l("USB 接收器断开", "USB receiver disconnected")
+        case "receiverChanged": return l("USB 连接变化", "USB connection changed")
+        case "unlinked", "disconnected": return l("发射器断开", "Transmitter disconnected")
+        case "changed": return kind == .usage ? l("开始充电", "Charging started") : l("充电结束", "Charging stopped")
+        case "sleep": return l("Mac 休眠", "Mac asleep")
+        case "quit": return l("应用退出", "App closed")
+        case "restart": return l("应用中断", "App interrupted")
+        case "busy", "timeout", "unknown", "gauge", "gap", "identity", "storage":
+            return l("读取中断", "Readings interrupted")
+        case "clock": return l("系统时间变化", "Clock changed")
+        default: return l("记录结束", "Last reading")
+        }
+    }
+
+    func joins(_ next: HistorySession) -> Bool {
+        guard let previous = parts.last, let reason = previous.reason,
+              ["quit","restart","timeout","busy","unknown"].contains(reason),
+              previous.kind == next.kind, next.kind != .rise,
+              (0...120).contains(next.start.timeIntervalSince(previous.end)) else { return false }
+        return kind == .usage ? next.first <= previous.last : next.first >= previous.last
+    }
+}
+
+struct HistoryDay: Identifiable, Equatable {
+    let span: DateInterval
+    var id: Date { span.start }
+    let periods: [HistoryPeriod]
+    var usage: Double { total(.usage) }
+    var charging: Double { total(.charging) }
+    func total(_ kind: HistorySession.Kind) -> Double {
+        periods.reduce(0) { $0 + ($1.kind == kind ? $1.duration : 0) }
+    }
+    init(span: DateInterval, rows: [HistorySession], preceding: HistorySession? = nil) {
+        var previous = preceding
+        self.span = span
+        var grouped: [HistoryPeriod] = []
+        func time(_ row: HistorySession) -> Date { row.kind == .rise ? row.end : row.start }
+        for row in rows.sorted(by: { (time($0), $0.id) < (time($1), $1.id) }) {
+            if grouped.last?.joins(row) == true {
+                grouped[grouped.count-1].parts.append(row)
+            } else {
+                let reason = previous.flatMap { $0.end <= row.start ? $0.reason : nil }
+                grouped.append(HistoryPeriod(span: span, parts: [row], previousReason: reason))
+            }
+            // Keep single readings as boundary evidence even when not shown as
+            // periods. Offline rises only describe a level change across a gap.
+            if row.kind != .rise { previous = row }
+        }
+        periods = grouped.reversed().filter { $0.duration > 0 || $0.live || $0.kind == .rise }
+    }
+}
+
+extension HistoryAnalysis {
+    func days(in scope: DateInterval) -> [HistoryDay] {
+        var rows: [Date:[HistorySession]] = [:]
+        for row in sessions where row.included(in: scope) {
+            var day = calendar.startOfDay(for: row.kind == .rise ? row.end : max(scope.start, row.start))
+            repeat {
+                rows[day, default: []].append(row)
+                day = calendar.date(byAdding: .day, value: 1, to: day)!
+            } while day < min(row.end, scope.end)
+        }
+        var previous = preceding
+        if scope.start > span.start {
+            previous = sessions.lazy.filter { $0.kind != .rise && $0.start < scope.start && $0.end <= scope.start }
+                .max { ($0.end, $0.id) < ($1.end, $1.id) } ?? previous
+        }
+        var result: [HistoryDay] = []
+        for start in rows.keys.sorted() {
+            let records = rows[start]!
+            let day = HistoryDay(span: calendar.dateInterval(of: .day, for: start)!, rows: records, preceding: previous)
+            if !day.periods.isEmpty { result.append(day) }
+            previous = records.lazy.filter { $0.kind != .rise }.max { ($0.end, $0.id) < ($1.end, $1.id) } ?? previous
+        }
+        return result.reversed()
+    }
+}
+
+extension Labels {
+    func historyTime(_ seconds: Double) -> String {
+        guard seconds >= 60 else { return seconds > 0 ? self("不足 1 分钟","< 1 min") : "—" }
+        return elapsed((seconds / 60).rounded() * 60)
+    }
+}
+
 private final class ChartHover: ObservableObject {
     @Published var date: Date?
 }
@@ -213,7 +342,7 @@ struct HistoryChart: View {
                     Spacer()
                     if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(tone) }
                 }
-                Text(report.bins.contains(where: \.known) ? l.elapsed(total.duration) : "—")
+                Text(l.historyTime(total.duration))
                     .font(.system(size: 21, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
             }.padding(.horizontal, 13).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
                 .background(tone.opacity(selected ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 9))
@@ -247,6 +376,10 @@ struct HistoryChart: View {
         return String(format: "%g", n/3600) + l(" 时","h")
     }
     private func select(_ date: Date?) {
+        if report.grain == .day, let date {
+            nav.detail = date
+            return
+        }
         nav.date = date
         nav.limit = 25
     }

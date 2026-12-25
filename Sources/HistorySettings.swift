@@ -4,11 +4,12 @@ struct HistorySettings: View {
     @ObservedObject var m: Monitor
     @ObservedObject var session: SettingsSession
     @ObservedObject private var history: BatteryHistory
-    @StateObject private var nav = HistoryNavigation()
+    @ObservedObject private var nav: HistoryNavigation
 
     init(m: Monitor, session: SettingsSession) {
         self.m = m
         self.session = session
+        nav = session.historyNavigation
         history = m.history
     }
 
@@ -104,10 +105,9 @@ struct HistorySettings: View {
 final class HistoryNavigation: ObservableObject {
     @Published var range = HistoryRange.month
     @Published var metric = HistorySession.Kind.usage
-    @Published var filter: HistorySession.Kind?
     @Published var date: Date?
     @Published var zoom: [DateInterval] = []
-    @Published var detail: Int64?
+    @Published var detail: Date?
     @Published var explanation = false
     @Published var manage = false
     @Published var limit = 25
@@ -127,19 +127,22 @@ private struct HistoryDashboard: View {
         let report = HistoryAnalysis(summary.sessions, range: nav.range, zoom: nav.zoom.last)
         let selected = report.bins.first { $0.id == nav.date }
         let scope = selected?.span ?? report.span
-        let list = report.sessions.filter { $0.included(in: scope) && (nav.filter == nil || $0.kind == nav.filter) }
-        if let id = nav.detail, let position = list.firstIndex(where: { $0.id == id }) {
-            HistoryDetail(key: summary.key, rows: list, index: position, l: l, nav: nav, history: history)
+        let days = report.days(in: scope)
+        if nav.detail == nil { toolbar(report) }
+        if let date = nav.detail ?? (nav.range == .today ? scope.start : nil),
+           let span = report.calendar.dateInterval(of: .day, for: date) {
+            let day = days.first { $0.id == date } ?? HistoryDay(span: span, rows: [])
+            HistoryDetail(key: summary.key, day: day, l: l, nav: nav, history: history)
+                .id(day.id).id(summary.key)
         } else {
-            toolbar(report)
             HistoryChart(report: report, l: l, nav: nav)
+            daily(days, selected: selected.map { report.label($0, short: false, l: l) })
             references(report)
-            records(list, scope: scope, selected: selected.map { report.label($0, short: false, l: l) })
         }
     }
 
     private func toolbar(_ report: HistoryAnalysis) -> some View {
-        let span = l.day(report.span.start) + " – " + l.day(report.span.end.addingTimeInterval(-1))
+        let span = nav.range == .today ? "" : l.day(report.span.start) + " – " + l.day(report.span.end.addingTimeInterval(-1))
         return ViewThatFits(in: .horizontal) {
             HStack { ranges; Spacer(); Text(span).font(.caption).foregroundStyle(.secondary).fixedSize() }
             VStack(alignment: .leading, spacing: 6) { ranges; Text(span).font(.caption).foregroundStyle(.secondary) }
@@ -192,31 +195,39 @@ private struct HistoryDashboard: View {
         }
     }
 
-    private func records(_ list: [HistorySession], scope: DateInterval, selected: String?) -> some View {
+    private func daily(_ list: [HistoryDay], selected: String?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(l("历史记录", "History")).fontWeight(.semibold)
-                Text(l("\(list.count) 条", list.count == 1 ? "1 record" : "\(list.count) records"))
-                    .font(.callout).foregroundStyle(.secondary)
+                Text(l("每日汇总", "Daily summary")).fontWeight(.semibold)
+                if let selected { Text(selected).foregroundStyle(.secondary) }
                 Spacer()
-                Picker(l("筛选记录", "Filter records"), selection: $nav.filter) {
-                    Text(l("全部记录", "All records")).tag(Kind?.none)
-                    Text(l("仅使用", "Usage only")).tag(Kind?.some(.usage))
-                    Text(l("仅充电", "Charging only")).tag(Kind?.some(.charging))
-                }.labelsHidden().fixedSize().controlSize(.small)
-                    .onChange(of: nav.filter) { _, _ in nav.limit = 25 }
+                Text(l("选择日期查看时段", "Select a day to see periods"))
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            if let selected { Text(selected).font(.callout).foregroundStyle(.secondary) }
             LazyVStack(spacing: 0) {
                 if list.isEmpty {
-                    Text(l("此期间没有符合条件的记录。", "No matching records for this period."))
+                    Text(l("这段时间没有记录到使用或充电时长。", "No usage or charging time recorded."))
                         .foregroundStyle(.secondary).padding(22)
+                } else {
+                    HStack {
+                        Text(l("日期", "Date")).frame(maxWidth: .infinity, alignment: .leading)
+                        Label(l("使用", "Usage"), systemImage: "mic.fill").foregroundStyle(.blue)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                        Label(l("充电", "Charging"), systemImage: "bolt.fill").foregroundStyle(.green)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                        Spacer().frame(width: 16)
+                    }.font(.callout).foregroundStyle(.secondary).padding(.vertical, 9)
                 }
-                ForEach(list.prefix(nav.limit)) { row in
-                    if row.id != list.first?.id { Divider() }
-                    Button { nav.detail = row.id } label: {
-                        rowLabel(row, scope: scope).contentShape(Rectangle())
-                    }.buttonStyle(.plain).id(row.id)
+                ForEach(list.prefix(nav.limit)) { day in
+                    Divider()
+                    Button { nav.detail = day.id } label: {
+                        HStack {
+                            Text(l.day(day.id)).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(l.historyTime(day.usage)).frame(maxWidth: .infinity, alignment: .trailing)
+                            Text(l.historyTime(day.charging)).frame(maxWidth: .infinity, alignment: .trailing)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).frame(width: 16)
+                        }.monospacedDigit().padding(.vertical, 11).contentShape(Rectangle())
+                    }.buttonStyle(.plain).id(day.id)
                 }
                 if list.count > nav.limit {
                     Divider()
@@ -225,36 +236,6 @@ private struct HistoryDashboard: View {
                 }
             }.padding(.horizontal, 13).historyCard()
         }
-    }
-
-    private func period(_ row: HistorySession) -> String {
-        let start = row.kind == .rise ? row.end : row.start
-        let from = l.day(start) + " · " + start.formatted(date: .omitted, time: .shortened)
-        guard row.samples > 1 else { return from }
-        let day = Calendar.current.isDate(start, inSameDayAs: row.end) ? "" : l.day(row.end) + " · "
-        return from + " – " + day + row.end.formatted(date: .omitted, time: .shortened)
-    }
-
-    private func rowLabel(_ row: HistorySession, scope: DateInterval) -> some View {
-        let seconds = row.seconds(in: scope)
-        let clipped = seconds < (row.duration ?? 0)
-        return HStack(spacing: 10) {
-            Image(systemName: row.kind == .usage ? "mic.fill" : row.kind == .charging ? "bolt.fill" : "link")
-                .frame(width: 17).foregroundStyle(row.kind == .usage ? Color.blue : row.kind == .charging ? .green : .orange)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(row.kind.name(l)).fontWeight(.medium)
-                Text(period(row)).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if row.reason == nil { Text(l("进行中", "In progress")).font(.caption).foregroundStyle(.secondary) }
-            Spacer(minLength: 1)
-            Text(row.first == row.last ? "≈\(row.last)%" : "≈\(row.first)% → ≈\(row.last)%")
-                .fixedSize()
-            Text(row.kind == .rise ? l("充电时长未知", "Duration unknown") :
-                    row.samples == 1 ? l("仅 1 次读数", "1 reading") : (clipped ? l("本段 ", "In range ") : "") + l.elapsed(seconds))
-                .frame(minWidth: 80, alignment: .trailing)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-        }.monospacedDigit().padding(.vertical, 9)
     }
 }
 

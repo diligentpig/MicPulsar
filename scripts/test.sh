@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-clang -fobjc-arc -framework Foundation -framework IOUSBHost -framework IOKit \
+clang -fobjc-arc -framework Foundation -framework IOUSBHost -framework IOKit -framework CoreAudio \
     Tests/Test.m -o build/parser-tests
 build/parser-tests
 if [[ "${1:-}" == "--parser-only" ]]; then exit 0; fi

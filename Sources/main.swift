@@ -14,7 +14,7 @@ struct MenuContent:View {
 
 @MainActor
 final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotificationCenterDelegate {
-    let m=Monitor()
+    let m=Monitor(diagnostics: .application())
     var item:NSStatusItem!
     var pop:MenuPanel!
     var host:NSHostingController<MenuContent>!
@@ -91,9 +91,12 @@ final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotif
         if button.image == nil || !item.isVisible || button.bounds.width == 0 {
             draw()
         }
+#if DEVELOPER_TRIAL
+        guard m.diagnostics.enabled else { return }
         let frame = button.window?.frame ?? .zero
         Logger(subsystem: "local.micbar.djiusb", category: "MenuBar")
             .notice("Startup: visible=\(self.item.isVisible), image=\(button.image != nil), width=\(frame.width), height=\(frame.height)")
+#endif
     }
     func applicationDidFinishLaunching(_ notification:Notification) {
         configureItem()
@@ -158,9 +161,14 @@ final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotif
     }
 
     @objc func localeChanged(){m.syncLocale()}
-    func applicationWillTerminate(_ notification: Notification) { m.history.finish() }
-    @objc func willSleep() { m.history.sleep() }
-    @objc func wake(){m.history.wake();m.syncLocale();m.syncPermission();m.refresh(afterWake:true)}
+    func applicationWillTerminate(_ notification: Notification) {
+        m.stopMonitoring()
+        m.history.finish()
+        m.diagnostics.interrupted(.quit)
+        m.diagnostics.flush()
+    }
+    @objc func willSleep() { m.prepareForSleep() }
+    @objc func wake(){m.resumeFromSleep()}
     func applicationDidBecomeActive(_ notification:Notification) { m.syncPermission(); m.syncLogin() }
     func draw(){
         guard buttonReady else{return}
@@ -177,6 +185,7 @@ final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotif
         }
         if shrinkTimer != nil { heldWidth = max(heldWidth, image?.size.width ?? 0) }
         var tip=m.units.isEmpty ? m.message:m.units.map { m.description(for: $0) }.joined(separator:"\n")
+        if AppBuild.isTrial { tip = "MicPulsar Trial\n" + tip }
 #if SPARKLE_PREVIEW
         let phase=Updates.shared.phase
         let inSettings = settingsWindow?.isKeyWindow == true && settingsWindow?.isMiniaturized == false

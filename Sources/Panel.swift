@@ -102,15 +102,20 @@ struct Home: View {
                 }
             }.buttonStyle(.plain).help(panelTitle + " · " + l("查看设备", "View devices"))
                 .accessibilityIdentifier("panel.devices")
+            if AppBuild.isTrial && !sample {
+                Text("Trial").font(.caption2.weight(.semibold)).foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule()).fixedSize()
+            }
             Spacer()
-            Button {if !sample {m.refresh()}} label:{
+            Button {if !sample {m.refresh(manual:true)}} label:{
                 Group {
                     if m.busy && !sample {ProgressView().controlSize(.small)}
                     else {Image(systemName:"arrow.clockwise").font(.system(size:13,weight:.medium))}
                 }.frame(width:23,height:22).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(!sample && m.busy).help(l("立即刷新","Refresh now")).accessibilityLabel(l("立即刷新","Refresh now"))
             Button { if !sample { m.showPage(.history, single ? units.first : nil) } } label: {
-                Image(systemName: "clock.arrow.circlepath").font(.system(size: 14, weight: .medium))
+                Image(systemName: SettingsPage.history.symbol).font(.system(size: 14, weight: .semibold))
                     .frame(width: 22, height: 22).contentShape(Rectangle())
             }.buttonStyle(.plain).help(SettingsPage.history.title(l)).accessibilityLabel(SettingsPage.history.title(l))
                 .accessibilityIdentifier("panel.history")
@@ -162,11 +167,9 @@ struct Home: View {
                 } else if single, m.style != .stack, let tx = units.first, let date = m.previousReading(for: tx) {
                     Text(l.lastReading(date)).font(.caption).foregroundStyle(.secondary)
                 } else if let date = m.lastSuccess, units.contains(where: { $0.pct != nil }) {
-                    TimelineView(.periodic(from: date, by: 61)) { _ in
-                        if Date().timeIntervalSince(date) > 60 {
-                            Text(l.lastReading(date)).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                    // Keep this line in the layout across stale, busy and fresh states.
+                    Text(l.lastReading(date)).font(.caption).foregroundStyle(.secondary)
+                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
                 }
             }
             if !sample && (m.needsSettings || m.info == "delivery") {

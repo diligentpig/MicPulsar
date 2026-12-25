@@ -1,5 +1,15 @@
 import Foundation
 
+enum AppBuild {
+#if DEVELOPER_TRIAL
+    static let isTrial = Bundle.main.bundleIdentifier == "local.micbar.phasetwo"
+#else
+    static let isTrial = false
+#endif
+    static let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+        + (isTrial ? " · Trial" : "")
+}
+
 enum Language: String, CaseIterable {
     case system, english, chinese
 

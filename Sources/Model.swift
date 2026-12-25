@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import ServiceManagement
 import UserNotifications
 import OSLog
@@ -36,6 +37,8 @@ struct DeviceIdentity {
 }
 
 final class Monitor: ObservableObject {
+    let diagnostics: Diagnostics
+    private var historyErrors: AnyCancellable?
     let history: BatteryHistory
     private let prefs = UserDefaults.standard
     var previewOnly=false
@@ -71,7 +74,22 @@ final class Monitor: ObservableObject {
     var needsSettings: Bool { wantsAlerts && permission != nil && permission != .allow }
     private var permissionEpoch = 0
     private var linkedEpoch:Int?
+    private var permissionWatch: Timer?
     private var watchUntil = Date.distantPast
+    private func endPermissionWatch() {
+        permissionWatch?.invalidate()
+        permissionWatch = nil
+    }
+    private func watchPermissionBriefly() {
+        watchUntil = Date().addingTimeInterval(180)
+        guard permissionWatch == nil else { return }
+        permissionWatch = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            guard self.watchUntil > Date() else { self.endPermissionWatch(); return }
+            if !self.sleeping { self.syncPermission() }
+        }
+        permissionWatch?.tolerance = 1
+    }
     @Published var hide = UserDefaults.standard.bool(forKey:"hide") {
         didSet { if !previewOnly { prefs.set(hide,forKey:"hide"); update() } }
     }
@@ -150,20 +168,161 @@ final class Monitor: ObservableObject {
             return ($0.pct ?? 101) < ($1.pct ?? 101)
         }
     }
-    var message:String { l.message(state) }
+    enum Recovery { case none, retrying, waiting, reconnecting, cooldown, failed }
+    @Published private(set) var recovery: Recovery = .none
+    private var sleeping = false
+    private var manualRecovery = false
+    private var attemptedRecovery = false
+    private var lastReconnect: TimeInterval?
+    private let readDate: () -> Date
+    private let uptime: () -> TimeInterval
+    private let receiverIdle: () -> Bool
+    var message:String {
+        switch recovery {
+        case .none: return l.message(state)
+        case .retrying: return l("已识别接收器，正在重试读取电量…", "Receiver detected. Retrying battery read…")
+        case .waiting: return l("麦克风正在使用或无法确认空闲。确认空闲后会自动恢复电量读取。", "The microphone is in use or its activity is unknown. Recovery will resume when it’s idle.")
+        case .reconnecting: return l("正在重新连接 USB 接收器…", "Reconnecting USB receiver…")
+        case .cooldown: return l("刚刚尝试过重连，稍后会自动重试。", "Recently tried reconnecting. Will retry shortly.")
+        case .failed: return l("重连后仍未收到电量数据。点 ↻ 重试。若仍无效，请在录音或通话结束后重新插拔接收器。", "Still no battery data. Click ↻ to retry. If that fails, replug the receiver after recordings or calls.")
+        }
+    }
+
+    func prepareForSleep() {
+        diagnostics.interrupted(.sleep)
+        diagnostics.flush()
+        sleeping = true
+        stopReceiverEvents()
+        wakePending = false
+        readRetry?.invalidate()
+        recovery = .none
+        manualRecovery = false
+        history.sleep()
+    }
+
+    private func retryRead(in delay: TimeInterval) {
+        diagnostics.record(.retry, ms: Int(delay * 1000))
+        readRetry?.invalidate()
+        readRetry = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            self?.refresh(source: .retry)
+        }
+    }
+
+    // While recording, poll only Core Audio. Normal battery polling continues independently.
+    private func waitForIdle() {
+        if recovery != .waiting {
+            diagnostics.record(.waitingForIdle, manual: manualRecovery)
+            recovery = .waiting
+            update()
+        }
+        readRetry?.invalidate()
+        readRetry = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
+            guard let self, !self.busy, !self.sleeping, self.recovery == .waiting else { return }
+            let expected = self.session
+            DispatchQueue.global(qos: .utility).async {
+                let idle = self.receiverIdle()
+                DispatchQueue.main.async {
+                    guard !self.busy, !self.sleeping, self.session == expected, self.recovery == .waiting else { return }
+                    if idle || self.presence() != expected {
+                        if idle { self.diagnostics.record(.idle) }
+                        self.refresh(source: .idle)
+                    }
+                    else { self.waitForIdle() }
+                }
+            }
+        }
+    }
+
+    // Only called after two silent reads on one session. A valid report ends the
+    // outage. Re-enumeration alone must not replenish the automatic reset budget.
+    private func recover(_ expected: UInt64, idleBeforeRead: Bool) {
+        if attemptedRecovery && !manualRecovery {
+            if recovery != .failed { diagnostics.record(.recoveryFailed) }
+            recovery = .failed
+            update()
+            return
+        }
+        if let lastReconnect {
+            let remaining = (manualRecovery ? 30.0 : 300.0) - (uptime() - lastReconnect)
+            if remaining > 0 {
+                diagnostics.record(.cooldown, ms: Int(remaining * 1000), manual: manualRecovery)
+                recovery = .cooldown
+                retryRead(in: remaining)
+                update()
+                return
+            }
+        }
+        guard idleBeforeRead else { waitForIdle(); return }
+        let explicit = manualRecovery
+        diagnostics.record(.reconnectRequested, manual: explicit)
+        busy = true
+        recovery = .reconnecting
+        update()
+        DispatchQueue.global(qos:.utility).async { [self] in
+            // The USB implementation checks audio again before opening the device
+            // and immediately before the reset. It rejects a changed session.
+            let outcome = reconnect(expected)
+            DispatchQueue.main.async { [self] in
+#if DEVELOPER_TRIAL
+                if diagnostics.enabled { log.notice("USB reconnect result: \(outcome.rawValue,privacy:.public)") }
+#endif
+                if !sleeping { diagnostics.reconnect(outcome, session: expected, manual: explicit) }
+                busy = false
+                if outcome != .inUse {
+                    lastReconnect = uptime()
+                    attemptedRecovery = true
+                    manualRecovery = false
+                }
+                guard !sleeping else { return }
+                if wakePending || presence() != expected || outcome == .restarted {
+                    let wake = wakePending
+                    wakePending = false
+                    recovery = .none
+                    refresh(afterWake: wake, afterReconnect: outcome == .restarted)
+                } else if outcome == .inUse {
+                    waitForIdle()
+                } else {
+                    recovery = .failed
+                    update()
+                }
+            }
+        }
+    }
     private var timer:Timer?
-    private var watcher:Timer?
+    typealias USBSubscription = (@escaping (Bool) -> Void) -> NSObject?
+    private let observeReceiver: USBSubscription
+    private var receiverObserver: NSObject?
+    private var observationGeneration = 0
+    private var subscriptionLost = false
+    private var usbSettle: Timer?
+    private var fallback: Timer?
+    var usingReceiverFallback: Bool { fallback != nil }
     private var wakePending=false
-    private var wakeRetry:Timer?
+    private var readRetry:Timer?
+    private let reconnect:(UInt64)->MBReconnectResult
     private let presence:()->UInt64
     private let read:()->[String:Any]
-    private let log:Logger
-    convenience init(){
-        self.init(presence:MBPresence,read:MBDisplayRead,log:Logger(subsystem:"local.micbar.djiusb",category:"Receiver"))
+#if DEVELOPER_TRIAL
+    private let log = Logger(subsystem:"local.micbar.djiusb",category:"Receiver")
+#endif
+    convenience init(diagnostics: Diagnostics = Diagnostics()){
+        self.init(presence:MBPresence,read:MBDisplayRead,observeReceiver:MBObserveReceiver,receiverIdle:MBReceiverIdle,reconnect:MBReconnect,diagnostics:diagnostics)
     }
-    init(presence:@escaping ()->UInt64,read:@escaping ()->[String:Any],log:Logger=Logger(.disabled),history:BatteryHistory = BatteryHistory()){
+    init(presence:@escaping ()->UInt64,read:@escaping ()->[String:Any],
+         observeReceiver:@escaping USBSubscription = { _ in nil },
+         receiverIdle:@escaping ()->Bool = { false },
+         reconnect:@escaping (UInt64)->MBReconnectResult = { _ in .unavailable },
+         readDate:@escaping ()->Date = Date.init,
+         uptime:@escaping ()->TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         diagnostics: Diagnostics = Diagnostics(),
+         history:BatteryHistory = BatteryHistory()){
+        self.diagnostics=diagnostics
+        self.observeReceiver=observeReceiver
+        self.receiverIdle=receiverIdle
+        self.readDate=readDate
+        self.uptime=uptime
+        self.reconnect=reconnect
         self.history = history
-        self.log=log
         self.presence=presence
         self.read=read
     }
@@ -173,33 +332,136 @@ final class Monitor: ObservableObject {
         UNUserNotificationCenter.current().add(request, withCompletionHandler: done)
     }
     func start(){
+        diagnostics.record(.launch)
+        historyErrors = history.$failed.removeDuplicates().dropFirst().sink { [weak self] failed in
+            self?.diagnostics.record(failed ? .historyUnavailable : .historyAvailable)
+        }
         history.start()
         syncLogin()
         syncPermission()
-        session=presence()
-        schedule()
-        refresh()
-        // A local registry check detects replugging. It does not open a USB pipe.
-        watcher=Timer.scheduledTimer(withTimeInterval:4,repeats:true){[weak self] _ in
-            guard let self else{return}
-            if self.watchUntil > Date() {self.syncPermission()}
-            if !self.busy && self.presence() != self.session {self.refresh()}
-        }
-        watcher?.tolerance=1
+        startReceiverMonitoring()
     }
-    func schedule(){
+
+    // Arm before taking a snapshot, including after sleep. IOService callbacks
+    // are hints; only the registry session can authorize a state transition.
+    func startReceiverMonitoring() {
+        subscribeToReceiver()
+        session = presence()
+        schedule()
+        refresh(source: .launch)
+    }
+
+    func resumeFromSleep() {
+        diagnostics.record(.wake)
+        history.wake()
+        syncLocale()
+        syncPermission()
+        subscribeToReceiver()
+        refresh(afterWake: true)
+    }
+
+    private func stopReceiverEvents() {
+        observationGeneration &+= 1
+        receiverObserver = nil
+        usbSettle?.invalidate()
+        usbSettle = nil
+        fallback?.invalidate()
+        fallback = nil
+    }
+
+    func stopMonitoring() {
+        stopReceiverEvents()
         timer?.invalidate()
-        timer=Timer.scheduledTimer(withTimeInterval:Double(interval),repeats:true){[weak self] _ in self?.refresh()}
-        timer?.tolerance=2
+        readRetry?.invalidate()
+        endPermissionWatch()
+    }
+
+    private func subscribeToReceiver() {
+        stopReceiverEvents()
+        let generation = observationGeneration
+        receiverObserver = observeReceiver { [weak self] valid in
+            guard let self, self.observationGeneration == generation, !self.sleeping else { return }
+            self.diagnostics.record(.usbEvent)
+            // Coalesce related changes and let the registry settle. Do not
+            // release the native token from inside its own IOKit callback.
+            if !valid { self.subscriptionLost = true }
+            guard self.usbSettle == nil else { return }
+            self.usbSettle = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: false) { [weak self] _ in
+                guard let self, self.observationGeneration == generation else { return }
+                self.usbSettle = nil
+                if self.subscriptionLost { self.subscribeToReceiver() }
+                self.reconcileReceiver(.usb)
+            }
+        }
+        subscriptionLost = false
+        if receiverObserver != nil {
+            diagnostics.record(.usbSubscribed)
+        } else {
+            diagnostics.record(.usbFallback)
+            // Only after failure. Retry registration at the next regular poll or wake.
+            fallback = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                self.reconcileReceiver(.fallback)
+            }
+            fallback?.tolerance = 1
+        }
+    }
+
+    private func reconcileReceiver(_ trigger: Diagnostics.Trigger) {
+        guard !sleeping else { return }
+        let current = presence()
+        guard current != session else { return }
+        if busy {
+            // An in-flight read/reset rechecks the session before committing.
+            // Clear stale UI immediately without starting a concurrent USB operation.
+            adoptSession(current, trigger: trigger)
+        } else {
+            refresh(source: trigger)
+        }
+    }
+
+    private func adoptSession(_ current: UInt64, trigger: Diagnostics.Trigger) {
+        guard current != session else { return }
+        let clearDisplay = session != 0 || state != "start"
+        diagnostics.record(current == 0 ? .detached : .attached, trigger: trigger)
+        recovery = .none
+        manualRecovery = false
+        history.interrupt(current == 0 ? "absent" : "receiverChanged")
+#if DEVELOPER_TRIAL
+        if diagnostics.enabled { log.notice("USB session changed, receiver present: \(current != 0,privacy:.public)") }
+#endif
+        resetDeliveries()
+        receiver = nil
+        units = []
+        state = current == 0 ? "absent" : "start"
+        successfulReadings.removeAll()
+        if current != 0 { lastSuccess = nil }
+        session = current
+        if clearDisplay { update() }
+    }
+
+    @discardableResult func schedule() -> Timer {
+        timer?.invalidate()
+        let poll = Timer.scheduledTimer(withTimeInterval:Double(interval),repeats:true){[weak self] _ in
+            guard let self, !self.sleeping else { return }
+            if self.fallback != nil { self.subscribeToReceiver() }
+            self.refresh()
+        }
+        poll.tolerance = 2
+        timer = poll
+        return poll
     }
     func refreshIfStale(now: Date = Date()) {
         guard !busy else { return }
         if presence() == session {
+            // Leave the refresh button available for explicit retries after a failure.
+            if recovery == .failed { return }
             if let attempt = lastAttempt, (0..<5).contains(now.timeIntervalSince(attempt)) { return }
-            if let lastSuccess, (0...60).contains(now.timeIntervalSince(lastSuccess)),
-               state == "ok", units.allSatisfy({ $0.pct != nil }) { return }
+            // A healthy reading stays valid for the user's selected interval.
+            if let lastSuccess, (0..<Double(interval)).contains(now.timeIntervalSince(lastSuccess)),
+               state == "ok", !units.isEmpty, units.allSatisfy({ $0.pct != nil }) { return }
         }
-        refresh()
+        refresh(source: .panel)
     }
 
     func previousReading(for tx: TX) -> Date? {
@@ -207,49 +469,67 @@ final class Monitor: ObservableObject {
         return successfulReadings[key]
     }
 
-    func refresh(afterWake:Bool=false){
-        if afterWake { deliveries.interruptCharging() }
+    func refresh(afterWake:Bool=false, manual:Bool=false, afterReconnect:Bool=false,
+                 source: Diagnostics.Trigger = .scheduled){
+        if afterWake {
+            sleeping = false
+            deliveries.interruptCharging()
+            recovery = .none
+            manualRecovery = false
+        }
+        guard !sleeping else { return }
         if busy {
             if afterWake {wakePending=true}
             return
         }
-        wakeRetry?.invalidate()
+        readRetry?.invalidate()
         busy=true
         let before=presence()
-        if before != session {
-            history.interrupt(before == 0 ? "absent" : "receiverChanged")
-            log.notice("USB session changed, receiver present: \(before != 0,privacy:.public)")
-            resetDeliveries()
-            receiver = nil
-            units = []
-            state = before == 0 ? "absent" : "start"
-            successfulReadings.removeAll()
-            if before != 0 { lastSuccess = nil }
-            session=before
-        }
+        let trigger: Diagnostics.Trigger = manual ? .manual : afterWake ? .wake : afterReconnect ? .reconnect : source
+        let justConnected = before != 0 && (before != session || source == .usb || source == .fallback)
+        adoptSession(before, trigger: trigger)
+        if manual { manualRecovery = true }
+        let verifyIdle = recovery != .none
         let historyToken = history.generation
         DispatchQueue.global(qos:.utility).async { [self] in
+            let idleBeforeRead = verifyIdle && receiverIdle()
+            let started = ProcessInfo.processInfo.systemUptime
             let data=read()
+            let readMS = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
             DispatchQueue.main.async { [self] in
                 self.busy=false
+                guard !sleeping else { return }
                 // A read started before sleep can complete on the same USB session.
                 if self.wakePending {
+                    diagnostics.record(.staleRead, trigger: trigger)
                     self.wakePending=false
                     self.refresh(afterWake:true)
                     return
                 }
-                if self.presence() != before { self.refresh(afterWake:afterWake);return }
+                if self.session != before || self.presence() != before {
+                    diagnostics.record(.staleRead, trigger: trigger)
+                    self.refresh(afterWake:afterWake, afterReconnect:afterReconnect, source: .usb)
+                    return
+                }
                 let result=data["state"] as? String ?? "unknown"
-                if result != state || afterWake {
+#if DEVELOPER_TRIAL
+                if diagnostics.enabled && (result != state || afterWake) {
                     log.notice("Receiver: \(self.state,privacy:.public) -> \(result,privacy:.public), after wake: \(afterWake,privacy:.public)")
                 }
+#endif
+                let silent = before != 0 && result == "timeout" && data["canReconnect"] as? Bool == true
+                if silent && verifyIdle {
+                    diagnostics.reading(result, readable: false, session: before, trigger: trigger, ms: readMS)
+                    recover(before, idleBeforeRead: idleBeforeRead)
+                    return
+                }
+                if !silent { manualRecovery = false }
+                if result == "ok" || result == "unlinked" { attemptedRecovery = false }
+                recovery = silent ? .retrying : .none
                 self.state=result
-                // Give the receiver one more chance to resume its status stream.
-                // Any intervening refresh supersedes this one-shot retry.
-                if afterWake && ["timeout","busy","unknown","unlinked"].contains(self.state) {
-                    self.wakeRetry=Timer.scheduledTimer(withTimeInterval:3,repeats:false){[weak self] _ in
-                        self?.refresh()
-                    }
+                let settling = afterWake || afterReconnect || justConnected
+                if silent || (settling && ["timeout","busy","unknown","unlinked","absent"].contains(result)) {
+                    retryRead(in: 3)
                 }
                 self.receiver = DeviceIdentity(data["receiver"] as? [String:Any], family: .receiver)
                 self.units=(data["tx"] as? [[String:Any]] ?? []).compactMap { u in
@@ -258,12 +538,19 @@ final class Monitor: ObservableObject {
                     let identity = model == "DJI Mic Mini 2" ? DeviceIdentity(u, family: .mini2) : nil
                     return TX(id:id,model:model,gauge:g,charging:charging,identity:identity)
                 }
-                let now = Date()
+                let now = readDate()
                 self.history.capture(self.units, state: result, at: now, interval: self.interval, generation: historyToken)
                 self.resolveNames()
                 self.lastAttempt = now
                 let readable = self.units.filter { $0.pct != nil }
+                diagnostics.reading(result, readable: !readable.isEmpty, session: before, trigger: trigger, ms: readMS)
                 if !readable.isEmpty { self.lastSuccess = now }
+                // A complete on-demand read replaces the next poll. Keep periodic
+                // reads on their own cadence and recovery on its separate retry timer.
+                if result == "ok", !readable.isEmpty, readable.count == units.count,
+                   trigger != .scheduled && trigger != .launch {
+                    timer?.fireDate = now.addingTimeInterval(Double(interval))
+                }
                 for tx in readable {
                     if let key = tx.identity?.key { self.successfulReadings[key] = now }
                 }
@@ -300,13 +587,13 @@ final class Monitor: ObservableObject {
         let changed = permission != route
         permission = route
         if route == .allow {
-            watchUntil = .distantPast
+            endPermissionWatch()
             if info == "notify" { info = "" }
             if (changed || interactive) && wantsAlerts { checkBattery() }
             return
         }
         guard interactive, wantsAlerts, !previewOnly else { return }
-        watchUntil=Date().addingTimeInterval(180)
+        watchPermissionBriefly()
         if route == .settings {
             if linkedEpoch != permissionEpoch {showNotificationSettings()}
             return
@@ -330,7 +617,7 @@ final class Monitor: ObservableObject {
     func showNotificationSettings(){
         guard !previewOnly else {return}
         linkedEpoch=permissionEpoch
-        watchUntil=Date().addingTimeInterval(180)
+        watchPermissionBriefly()
         Task { @MainActor in
             guard self.needsSettings else {return}
             if !NoticeAccess.open() { self.info="notify" }
@@ -353,7 +640,7 @@ final class Monitor: ObservableObject {
             // An outstanding permission request may still serve the other alert.
             if wantsAlerts { return }
             permissionEpoch += 1
-            watchUntil = .distantPast
+            endPermissionWatch()
             if info == "notify" { info = "" }
             return
         }
