@@ -5,24 +5,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>MicPulsar Preview</title>
     <sparkle:bundleIdentifier>local.micbar.djiusb</sparkle:bundleIdentifier>
     <item>
-      <title>MicPulsar 1.4.0</title>
-      <description xml:lang="en"><![CDATA[<h3>What’s New</h3><ul><li>Check battery levels in a compact panel. Click the gear to open a separate window with General, Appearance and About.</li>
-<li>Preview menu bar icons and styles live, with sample readings for one or two transmitters.</li>
-<li>Find Software Update in General. Interactive downloads show a percentage when the total size is known.</li>
-<li>New installations refresh battery levels every two minutes and check for updates automatically. Automatic downloads are off by default.</li>
-<li>Starting with 1.4.0, What’s New follows the language you choose in MicPulsar. Earlier versions use the macOS language for this update.</li></ul>]]></description>
-      <description xml:lang="zh"><![CDATA[<h3>本次更新</h3><ul><li>在菜单栏面板一眼查看电量，点齿轮即可打开独立设置窗口，分为「通用」「外观」和「关于」。</li>
-<li>更换图标和样式时，菜单栏实时预览效果。还可以在「外观」中切换单麦、双麦示例。</li>
-<li>「软件更新」移至「通用」。手动下载更新时，若能获取文件大小，就会显示下载百分比。</li>
-<li>首次安装后，默认每两分钟刷新一次电量，并自动检查更新。自动下载需手动开启。</li>
-<li>从 1.4.0 起，「本次更新」跟随麦冲星的语言设置。从旧版升级时，本次说明按 macOS 语言显示。</li></ul>]]></description>
-      <sparkle:version>1.4.0</sparkle:version>
-      <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
+      <title>MicPulsar 1.5.0</title>
+      <description xml:lang="en"><![CDATA[<h3>What’s New</h3><ul><li>Open Battery History from the menu bar to see daily totals. Select a day to see when each microphone ran on battery or charged, and what changed between periods.</li>
+<li>History starts with the first valid reading for each recognized transmitter. Readings and serial numbers stay on your Mac. MicPulsar does not capture audio. Export and import backups in Manage Data.</li>
+<li>Give each transmitter a nickname, set a low battery threshold and get a notification when charging reaches the highest level.</li>
+<li>USB connection changes now update the panel promptly. Opening the panel reuses recent readings and keeps the layout steady during refresh.</li>
+<li>If battery readings stall after wake, MicPulsar retries automatically. On supported receivers it can briefly reconnect USB once it confirms the microphone is idle. This may change your default audio input.</li></ul>]]></description>
+      <description xml:lang="zh"><![CDATA[<h3>本次更新</h3><ul><li>从菜单栏打开「电量历史」，查看每天使用和充电各有多久。点进某一天，还能看到每支麦克风的电量曲线、使用和充电时段，以及时段之间发生的变化。</li>
+<li>识别出发射器后，从第一条有效读数开始记录。电量历史和序列号保存在本机，麦冲星不采集音频。在「数据管理」中可以导出和导入备份。</li>
+<li>可以给每支麦克风起昵称，自选低电量提醒阈值，也可以在充电达到最高档时收到通知。</li>
+<li>插拔 USB 接收器后，面板会及时更新。打开面板时优先显示最近的有效读数，刷新时布局更稳定。</li>
+<li>唤醒后读不到电量时，麦冲星会自动重试。对于支持的接收器，确认麦克风空闲后可尝试短暂重连 USB，系统默认音频输入可能随之变化。</li></ul>]]></description>
+      <sparkle:version>1.5.0</sparkle:version>
+      <sparkle:shortVersionString>1.5.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <enclosure url="https://github.com/diligentpig/MicPulsar/releases/download/v1.4.0/MicPulsar-1.4.0-arm64.zip" sparkle:edSignature="q0APCBdQiiTJv+p4EzzR5vZ68t9pqf1LSl3zz+ln+6ESOYASPH0Nmfj3DFO0/11e2sxPxPba0cSCI3CkjGrfBg==" length="3218247" type="application/octet-stream"></enclosure>
+      <enclosure url="https://github.com/diligentpig/MicPulsar/releases/download/v1.5.0/MicPulsar-1.5.0-arm64.zip" sparkle:edSignature="xMe9pQbRymtx+gILjIaizmAX3W07Y30EYnxh+F9YabGzOf+wdygZjCtt8JuR8Z+lvTBO/pzLxyZki3IkGaZgBg==" length="3794513" type="application/octet-stream"></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: QWlpNskxaa80CZslddYQw37JtJY1VpMe7sfugx6JDMm3hrWNRzr5ku+3rmJTpeua85mUj0u1txYRfZlUpV3DCw==
-length: 2516
+edSignature: fjD5t7KsrRA/fk4tvYwj4C9ZsR2mu5HixP13uE9Wmb6EMlIg8j/9vQok6qkOn2/AdEC/H/NBDCDKUc1GqJpzBw==
+length: 2981
 -->

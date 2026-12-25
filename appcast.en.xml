@@ -5,19 +5,19 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>MicPulsar Preview</title>
     <sparkle:bundleIdentifier>local.micbar.djiusb</sparkle:bundleIdentifier>
     <item>
-      <title>MicPulsar 1.4.0</title>
-      <description xml:lang="en"><![CDATA[<h3>What’s New</h3><ul><li>Check battery levels in a compact panel. Click the gear to open a separate window with General, Appearance and About.</li>
-<li>Preview menu bar icons and styles live, with sample readings for one or two transmitters.</li>
-<li>Find Software Update in General. Interactive downloads show a percentage when the total size is known.</li>
-<li>New installations refresh battery levels every two minutes and check for updates automatically. Automatic downloads are off by default.</li>
-<li>Starting with 1.4.0, What’s New follows the language you choose in MicPulsar. Earlier versions use the macOS language for this update.</li></ul>]]></description>
-      <sparkle:version>1.4.0</sparkle:version>
-      <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
+      <title>MicPulsar 1.5.0</title>
+      <description xml:lang="en"><![CDATA[<h3>What’s New</h3><ul><li>Open Battery History from the menu bar to see daily totals. Select a day to see when each microphone ran on battery or charged, and what changed between periods.</li>
+<li>History starts with the first valid reading for each recognized transmitter. Readings and serial numbers stay on your Mac. MicPulsar does not capture audio. Export and import backups in Manage Data.</li>
+<li>Give each transmitter a nickname, set a low battery threshold and get a notification when charging reaches the highest level.</li>
+<li>USB connection changes now update the panel promptly. Opening the panel reuses recent readings and keeps the layout steady during refresh.</li>
+<li>If battery readings stall after wake, MicPulsar retries automatically. On supported receivers it can briefly reconnect USB once it confirms the microphone is idle. This may change your default audio input.</li></ul>]]></description>
+      <sparkle:version>1.5.0</sparkle:version>
+      <sparkle:shortVersionString>1.5.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <enclosure url="https://github.com/diligentpig/MicPulsar/releases/download/v1.4.0/MicPulsar-1.4.0-arm64.zip" sparkle:edSignature="q0APCBdQiiTJv+p4EzzR5vZ68t9pqf1LSl3zz+ln+6ESOYASPH0Nmfj3DFO0/11e2sxPxPba0cSCI3CkjGrfBg==" length="3218247" type="application/octet-stream"></enclosure>
+      <enclosure url="https://github.com/diligentpig/MicPulsar/releases/download/v1.5.0/MicPulsar-1.5.0-arm64.zip" sparkle:edSignature="xMe9pQbRymtx+gILjIaizmAX3W07Y30EYnxh+F9YabGzOf+wdygZjCtt8JuR8Z+lvTBO/pzLxyZki3IkGaZgBg==" length="3794513" type="application/octet-stream"></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: ceWnb0QwyaiUk2PVbWrw5ufUFctv2OkHDaaALNdHPyVtDtfoQ39SpUr6aNgcradLU9H1kfZFgHO1PoABH48ADA==
-length: 1778
+edSignature: Vbtnv7rxS5XCB38dDBYtRjyn8zHCvy3/uHK34QpLSCFGQMmiJm0pAFqwc8dneknwi0qZgXoEYg9Wmecr/lQKCQ==
+length: 2026
 -->
